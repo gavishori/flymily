@@ -4977,6 +4977,21 @@ function getCurrentLocation(callback) {
     showToast('הדפדפן אינו תומך ב-Geolocation.');
   }
 }
+// How accurate the last device reading was. Computers (and phones indoors) locate by
+// Wi-Fi to within hundreds of metres, so the nearest shop to that point is a guess.
+const __PRECISE_FIX_M = 100;
+let __lastFix = null;
+function __rememberFix(position){
+  const c = position.coords;
+  __lastFix = { lat: c.latitude, lng: c.longitude, accuracy: Number(c.accuracy) || null };
+  return { ...__lastFix };
+}
+function __fixAccuracy(lat, lng){
+  const f = __lastFix;
+  if(f && Number(lat) === f.lat && Number(lng) === f.lng) return f.accuracy;
+  return null;   // picked on the map or typed: treat as exact
+}
+
 function getCurrentLocationOnce(){
   return new Promise((resolve, reject)=>{
     try{
@@ -4985,10 +5000,7 @@ function getCurrentLocationOnce(){
         return;
       }
       navigator.geolocation.getCurrentPosition(
-        (position)=> resolve({
-          lat: position.coords.latitude,
-          lng: position.coords.longitude
-        }),
+        (position)=> resolve(__rememberFix(position)),
         (error)=> reject(error),
         { enableHighAccuracy:true, timeout:8000, maximumAge:60000 }
       );
@@ -5021,7 +5033,7 @@ function __geoErrorText(err){
 function __locateOnce(){
   return new Promise((resolve, reject)=>{
     if(!navigator.geolocation){ reject(new Error('Geolocation unsupported')); return; }
-    const ok = (p)=> resolve({ lat: p.coords.latitude, lng: p.coords.longitude });
+    const ok = (p)=> resolve(__rememberFix(p));
     navigator.geolocation.getCurrentPosition(ok, (err)=>{
       if(err && err.code === 1){ reject(err); return; }
       navigator.geolocation.getCurrentPosition(ok, reject, { enableHighAccuracy:false, timeout:15000, maximumAge:300000 });
@@ -5051,7 +5063,12 @@ async function useCurrentLocationIn(kind, btn){
     const name = (await __withTimeout(reverseGeocode(lat, lng), 8000, coordsText)) || coordsText;
     await setLoc(lat, lng, name, { persist:true });
     showName(name);
-    showToast('המיקום הנוכחי עודכן');
+    const acc = __fixAccuracy(lat, lng);
+    if(acc != null && acc > __PRECISE_FIX_M){
+      showToast(`המכשיר איתר מיקום בדיוק של כ-${Math.round(acc)} מ׳ בלבד, לכן נשמר שם האזור. לשם מקום מדויק בחר על המפה או הקלד.`);
+    } else {
+      showToast('המיקום הנוכחי עודכן');
+    }
   }catch(err){
     showToast(__geoErrorText(err));
   }finally{
@@ -5280,7 +5297,7 @@ function _pickFirstPlaceLabel(candidates){
   }
   return '';
 }
-function _placeFromReversePayload(data, preferHebrew){
+function _placeFromReversePayload(data, preferHebrew, areaOnly){
   try{
     const addr = data?.address || {};
     const nd = data?.namedetails || {};
@@ -5317,7 +5334,7 @@ function _placeFromReversePayload(data, preferHebrew){
       addr.state
     ]);
 
-    if (poi) return poi;
+    if (poi && !areaOnly) return poi;
     if (cityish) return cityish;
     if (isIsrael) return _cleanPlaceLabel(addr.country || 'ישראל');
     return _cleanPlaceLabel(addr.country || data?.display_name || '');
@@ -5325,6 +5342,8 @@ function _placeFromReversePayload(data, preferHebrew){
 }
 async function reverseGeocode(lat, lng) {
   const fallback = `${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`;
+  const acc = __fixAccuracy(lat, lng);
+  const rough = acc != null && acc > __PRECISE_FIX_M;
   try {
     const mkUrl = (lang) => `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&namedetails=1&extratags=1&zoom=18&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&accept-language=${encodeURIComponent(lang)}`;
 
@@ -5340,13 +5359,13 @@ async function reverseGeocode(lat, lng) {
     if (isIsrael) {
       try {
         const dataHe = await getJson(mkUrl('he'));
-        return _placeFromReversePayload(dataHe, true) || _placeFromReversePayload(dataEn, false) || fallback;
+        return _placeFromReversePayload(dataHe, true, rough) || _placeFromReversePayload(dataEn, false, rough) || fallback;
       } catch (_) {
-        return _placeFromReversePayload(dataEn, false) || fallback;
+        return _placeFromReversePayload(dataEn, false, rough) || fallback;
       }
     }
 
-    return _placeFromReversePayload(dataEn, false) || fallback;
+    return _placeFromReversePayload(dataEn, false, rough) || fallback;
   } catch (e) {
     return fallback;
   }
