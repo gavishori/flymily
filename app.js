@@ -4390,16 +4390,17 @@ async function saveExpense(){
   const _isNewExpense = !($('#expenseModal')?.dataset?.id || '');
   if(_isNewExpense && !_locName && !$('#expLat').value && !$('#expLng').value){
     try{
-      const currentLoc = await getCurrentLocationOnce();
+      const currentLoc = await __withTimeout(getCurrentLocationOnce(), 2500, null);
+      if(!currentLoc) throw new Error('no location yet');
       _latVal = currentLoc.lat;
       _lngVal = currentLoc.lng;
-      try{ _locName = (await reverseGeocode(_latVal, _lngVal) || '').trim(); }catch(_){ }
+      try{ _locName = (await __withTimeout(reverseGeocode(_latVal, _lngVal), 2500, '') || '').trim(); }catch(_){ }
       try{ await setExpenseLocation(_latVal, _lngVal, _locName, {persist:true}); }catch(_){ }
     }catch(_){ }
   }
   if(!_locName && _latVal != null && _lngVal != null){
     try{
-      const name = await reverseGeocode(_latVal, _lngVal);
+      const name = await __withTimeout(reverseGeocode(_latVal, _lngVal), 2500, '');
       if(name){
         _locName = String(name).trim();
         const el = document.getElementById('expLocationName');
@@ -4995,6 +4996,69 @@ function getCurrentLocationOnce(){
   });
 }
 
+// Resolves with the promise's value, or with `fallback` once `ms` pass, so a slow
+// location or address lookup never holds up saving.
+function __withTimeout(promise, ms, fallback){
+  return new Promise((resolve)=>{
+    const timer = setTimeout(()=> resolve(fallback), ms);
+    Promise.resolve(promise).then(
+      (v)=>{ clearTimeout(timer); resolve(v); },
+      ()=>{ clearTimeout(timer); resolve(fallback); }
+    );
+  });
+}
+
+function __geoErrorText(err){
+  const code = err && err.code;
+  if(code === 1) return 'הגישה למיקום חסומה. אשר מיקום לאתר בדפדפן (סמל המנעול ליד הכתובת), ובטלפון גם בהגדרות המכשיר ← פרטיות ← שירותי מיקום לדפדפן.';
+  if(code === 2) return 'המכשיר לא הצליח לאתר מיקום. במחשב: ודא ששירותי המיקום של Windows פועלים (הגדרות ← פרטיות ← מיקום).';
+  if(code === 3) return 'איתור המיקום לקח יותר מדי זמן. נסה שוב, או בחר על המפה.';
+  if(err && /unsupported/i.test(String(err.message||''))) return 'הדפדפן הזה לא תומך באיתור מיקום.';
+  return 'לא הצלחתי לאתר מיקום. נסה שוב או בחר על המפה.';
+}
+
+// Precise fix first; if that times out (common on computers without GPS), a quick network-based one.
+function __locateOnce(){
+  return new Promise((resolve, reject)=>{
+    if(!navigator.geolocation){ reject(new Error('Geolocation unsupported')); return; }
+    const ok = (p)=> resolve({ lat: p.coords.latitude, lng: p.coords.longitude });
+    navigator.geolocation.getCurrentPosition(ok, (err)=>{
+      if(err && err.code === 1){ reject(err); return; }
+      navigator.geolocation.getCurrentPosition(ok, reject, { enableHighAccuracy:false, timeout:15000, maximumAge:300000 });
+    }, { enableHighAccuracy:true, timeout:10000, maximumAge:60000 });
+  });
+}
+
+// "בחר מיקום נוכחי" in the expense / journal location dialog.
+async function useCurrentLocationIn(kind, btn){
+  const isExp = kind === 'expense';
+  const setLoc = isExp ? setExpenseLocation : setJournalLocation;
+  const nameId = isExp ? 'expLocationName' : 'jrPlaceName';
+  const editId = isExp ? 'expLocationNameEdit' : 'jrLocationNameEdit';
+  const showName = (name)=>{
+    const edit = document.getElementById(editId);
+    if(edit) edit.value = name;   // the dialog's OK button copies this field into the entry
+  };
+  if(btn && btn.dataset.busy === '1') return;
+  const label = btn ? btn.textContent : '';
+  if(btn){ btn.dataset.busy = '1'; btn.disabled = true; btn.textContent = 'מאתר מיקום…'; }
+  try{
+    const { lat, lng } = await __locateOnce();
+    const coordsText = `${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`;
+    await setLoc(lat, lng, coordsText, { persist:false });
+    showName(coordsText);
+    if(btn) btn.textContent = 'מחפש כתובת…';
+    const name = (await __withTimeout(reverseGeocode(lat, lng), 8000, coordsText)) || coordsText;
+    await setLoc(lat, lng, name, { persist:true });
+    showName(name);
+    showToast('המיקום הנוכחי עודכן');
+  }catch(err){
+    showToast(__geoErrorText(err));
+  }finally{
+    if(btn){ btn.dataset.busy = ''; btn.disabled = false; btn.textContent = label; }
+  }
+}
+
 (function bindMobileRtfCaretScroll(){
   const editorSelector = '#expText.input.rtf, #jrText.input.rtf';
   const tuneEditor = (editor)=>{
@@ -5264,14 +5328,18 @@ async function reverseGeocode(lat, lng) {
   try {
     const mkUrl = (lang) => `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&namedetails=1&extratags=1&zoom=18&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&accept-language=${encodeURIComponent(lang)}`;
 
-    const resEn = await fetch(mkUrl('en'));
-    const dataEn = await resEn.json();
+    const getJson = async (url)=>{
+      const ctl = new AbortController();
+      const timer = setTimeout(()=> ctl.abort(), 7000);
+      try{ return await (await fetch(url, { signal: ctl.signal })).json(); }
+      finally{ clearTimeout(timer); }
+    };
+    const dataEn = await getJson(mkUrl('en'));
     const isIsrael = String(dataEn?.address?.country_code || '').toLowerCase() === 'il';
 
     if (isIsrael) {
       try {
-        const resHe = await fetch(mkUrl('he'));
-        const dataHe = await resHe.json();
+        const dataHe = await getJson(mkUrl('he'));
         return _placeFromReversePayload(dataHe, true) || _placeFromReversePayload(dataEn, false) || fallback;
       } catch (_) {
         return _placeFromReversePayload(dataEn, false) || fallback;
@@ -5942,13 +6010,7 @@ $('#selectMapCancel').addEventListener('click', () => {
 
   if(btnCur && !btnCur.dataset.wired){
     btnCur.dataset.wired='1';
-    btnCur.addEventListener('click', async () => {
-      getCurrentLocation(async (lat, lng) => {
-        const name = await reverseGeocode(lat, lng);
-        await setExpenseLocation(lat, lng, name, {persist:true});
-        showToast('המיקום הנוכחי נשמר.');
-      });
-    });
+    btnCur.addEventListener('click', () => useCurrentLocationIn('expense', btnCur));
   }
   if(btnMap && !btnMap.dataset.wired){
     btnMap.dataset.wired='1';
@@ -6107,9 +6169,10 @@ async function saveJournal() {
     !$('#jrLng').value
   ){
     try{
-      const currentLoc = await getCurrentLocationOnce();
+      const currentLoc = await __withTimeout(getCurrentLocationOnce(), 2500, null);
+      if(!currentLoc) throw new Error('no location yet');
       let displayName = '';
-      try{ displayName = await reverseGeocode(currentLoc.lat, currentLoc.lng); }catch(_){ }
+      try{ displayName = await __withTimeout(reverseGeocode(currentLoc.lat, currentLoc.lng), 2500, ''); }catch(_){ }
       await setJournalLocation(currentLoc.lat, currentLoc.lng, displayName, {persist:true});
     }catch(_){ }
   }
@@ -6165,13 +6228,7 @@ async function saveJournal() {
 
   if(btnCur && !btnCur.dataset.wired){
     btnCur.dataset.wired='1';
-    btnCur.addEventListener('click', async () => {
-      getCurrentLocation(async (lat, lng) => {
-        const name = await reverseGeocode(lat, lng);
-        await setJournalLocation(lat, lng, name, {persist:true});
-        showToast('המיקום הנוכחי נשמר.');
-      });
-    });
+    btnCur.addEventListener('click', () => useCurrentLocationIn('journal', btnCur));
   }
   if(btnMap && !btnMap.dataset.wired){
     btnMap.dataset.wired='1';
@@ -7404,29 +7461,15 @@ document.addEventListener('click', (ev)=>{
 window.searchAndNavigate = searchAndNavigate;
 
 
-// === ensureExpenseCurrencyOption auto-run on select appear ===
+// === ensureExpenseCurrencyOption: run once when the page is ready ===
+// (A page-wide MutationObserver used to re-scan every element on each DOM change; the
+// currency control is a button, so it never matched and only slowed every re-render.)
 (function(){
-  let armed = false;
   const run = () => {
     if (typeof ensureExpenseCurrencyOption === 'function') {
       requestAnimationFrame(() => ensureExpenseCurrencyOption());
     }
   };
-  const obs = new MutationObserver(muts => {
-    if (armed) return;
-    for (const m of muts) {
-      if (m.addedNodes && m.addedNodes.length) {
-        if (document.querySelector('select[id*="curr"], select[name*="curr"], select[id*="Currency"], select[name*="Currency"]')) {
-          armed = true;
-          run();
-          setTimeout(() => armed = false, 1500); // allow future loads
-          break;
-        }
-      }
-    }
-  });
-  obs.observe(document.documentElement, { childList: true, subtree: true });
-  // also try once on DOM ready
   if (document.readyState !== 'loading') run();
   else document.addEventListener('DOMContentLoaded', run, { once: true });
 })();

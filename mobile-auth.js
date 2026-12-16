@@ -258,12 +258,19 @@
       else mq.addListener(onChange);
     }
 
+    // Coalesced to once per frame: a trip re-render adds thousands of nodes in one go.
+    let pending = false;
     const observer = new MutationObserver(() => {
-      wireDialogEvents();
-      wireEditorFocus();
-      wireRichTextCaretScroll();
-      normalizeOpenDialogs();
-      scheduleRemoveHorizontalOverflow(180);
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => {
+        pending = false;
+        wireDialogEvents();
+        wireEditorFocus();
+        wireRichTextCaretScroll();
+        normalizeOpenDialogs();
+        scheduleRemoveHorizontalOverflow(180);
+      });
     });
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
   }
