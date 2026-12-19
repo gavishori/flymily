@@ -18,10 +18,13 @@
 //
 // The price tracker (a scheduled scan of one route, for the owner only) is in tracker.js.
 //
+// Receipt scanning for trip expenses is in receipt.js.
+//
 // SERPAPI_KEY is a Worker secret: npx wrangler secret put SERPAPI_KEY
 
 import { feedsRoute, HttpError } from "./feeds.js";
 import { readBag, readFlights, searchesLeft, serp } from "./google.js";
+import { receiptRoute } from "./receipt.js";
 import { trackerRoute, trackerTick } from "./tracker.js";
 
 const ORIGIN_AIRPORT = "TLV";
@@ -50,7 +53,7 @@ export default {
     // The Gmail script runs on Google's servers with no Origin; it proves itself with the trip's key instead
     if (url.pathname !== "/chase" && !ALLOWED_ORIGINS.includes(origin)) return reply({ error: "origin" }, 403, headers);
     try {
-      const feed = (await feedsRoute(request, url, env)) || (await trackerRoute(request, url, env));
+      const feed = (await feedsRoute(request, url, env)) || (await trackerRoute(request, url, env)) || (await receiptRoute(request, url, env));
       if (feed) return reply(feed[0], feed[1], headers);
     } catch (e) {
       if (e instanceof HttpError) return reply({ error: e.message }, e.status, headers);

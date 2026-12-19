@@ -216,3 +216,40 @@ html body[data-theme="light"] #view-share #card-feed .feed-steps .btn{ backgroun
   html body #view-expenses.tabview .expenses-table tr.exp-item + tr.exp-item.exp-details > td.cell.notes,
   html body #view-journal.tabview .expenses-table tr.exp-item + tr.exp-item.exp-details > td.cell.notes{ display: table-cell !important; width: auto !important; }
 }
+
+/* ---------- Expense dialog: receipt scan ---------- */
+#expenseModal .rcpt-row{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 12px 20px 0; }
+html body #rcptBtn{ display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; }
+#rcptBtn:disabled{ opacity: .6; cursor: wait; }
+#rcptStatus{ flex: 1 1 180px; font-size: 14px; line-height: 1.35; }
+#rcptStatus[data-kind="done"]{ color: color-mix(in oklab, var(--ok) 62%, var(--ink)); }
+#rcptStatus[data-kind="check"], #rcptStatus[data-kind="busy"]{ color: var(--ink); }
+#rcptStatus[data-kind="error"]{ color: color-mix(in oklab, var(--danger) 80%, var(--ink)); }
+/* The line breaks between items are for the plain-text copy; on screen each item is already its own line */
+html body .rcpt, html body .rcpt *{ white-space: normal !important; }
+html body .rcpt > div{ margin: 0 !important; padding: 1px 0 !important; line-height: 1.5 !important; }
+/* Its own row between the title bar and the form. The form's inner grid has fixed rows, so it can't go there.
+   The id is repeated to outrank the older sheets. */
+html body dialog#expenseModal#expenseModal[open]{ grid-template-rows: auto auto minmax(0, 1fr) auto !important; }
+html body dialog#expenseModal#expenseModal > header{ grid-row: 1 !important; }
+html body dialog#expenseModal#expenseModal > .rcpt-row{ grid-row: 2; }
+html body dialog#expenseModal#expenseModal > .body{ grid-row: 3 !important; }
+html body dialog#expenseModal#expenseModal > .footer{ grid-row: 4 !important; }
+@media (min-width: 821px){
+  html body dialog#expenseModal#expenseModal > .body:has(.rcpt){ grid-template-rows: none !important; }
+  html body dialog#expenseModal#expenseModal > .body > label:has(.rcpt){ height: auto !important; max-height: none !important; }
+  html body dialog#expenseModal#expenseModal #expText:has(.rcpt){ height: 230px !important; max-height: none !important; }
+}
+@media (max-width: 820px){
+  #expenseModal .rcpt-row{ padding: 10px 12px 6px; }
+  html body dialog#expenseModal .rcpt-row #rcptBtn{ flex: none; width: auto !important; min-height: 42px !important; height: 42px !important; }
+}
+
+/* ---------- Expense and journal dialogs in the dark theme on phones ----------
+   The older phone sheets paint them white, which left light text on a white form. The repeated ids outrank their inline rules. */
+@media (max-width: 820px){
+  html body[data-theme="dark"] dialog:is(#expenseModal#expenseModal#expenseModal#expenseModal, #journalModal#journalModal#journalModal#journalModal),
+  html body[data-theme="dark"] dialog:is(#expenseModal#expenseModal#expenseModal#expenseModal, #journalModal#journalModal#journalModal#journalModal) > :is(header, .body, .footer){ background: var(--card) !important; color: var(--ink) !important; }
+  html body[data-theme="dark"] dialog:is(#expenseModal#expenseModal#expenseModal#expenseModal, #journalModal#journalModal#journalModal#journalModal) :is(label, .field-label, .expense-meta-caption){ color: var(--ink) !important; }
+  html body[data-theme="dark"] dialog:is(#expenseModal#expenseModal#expenseModal#expenseModal, #journalModal#journalModal#journalModal#journalModal) :is(.input, .location-btn, .fmt){ background-color: var(--bg) !important; color: var(--ink) !important; border-color: var(--border) !important; color-scheme: dark; }
+}

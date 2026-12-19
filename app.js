@@ -4119,6 +4119,7 @@ function cycleExpenseCurrency(){
   return syncExpenseCurrencyButton(nextCur);
 }
 $('#expCurrBtn')?.addEventListener('click', cycleExpenseCurrency);
+window.flymilyExpenseCurrency = syncExpenseCurrencyButton; // receipt.js
 
 function expenseDateToDisplay(value){
   const raw = String(value || '').trim();

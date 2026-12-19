@@ -2,6 +2,8 @@
 // person plus the Gmail script that sends Chase alerts), and copying new feed items into the trip's expenses
 // each time the trip opens. The feed itself lives in the flymily-flights Worker (worker/src/feeds.js).
 
+import { RECEIPT_HEADING } from './receipt-text.js?v=receipt-20261219-1';
+
 const API = 'https://flymily-flights.gavishori.workers.dev';
 const SCRIPT_URL = './tools/chase-to-flymily.gs';
 const MANIFEST_URL = './tools/appsscript.json';
@@ -139,7 +141,8 @@ const AUTO_NOTES = ['מצ׳ייס, אוטומטית', 'מזומן, מדף השי
 
 // What the shared page should show for an item copied into the trip, given the trip's own expense now
 function ownerVersion(expense) {
-  const note = String(expense.desc || '').trim();
+  // A scanned receipt's item list stays in the trip
+  const note = String(expense.desc || '').split(RECEIPT_HEADING)[0].trim();
   return {
     amount: Math.round((Number(expense.amount) || 0) * 100) / 100,
     currency: expense.currency,
@@ -156,7 +159,7 @@ const differs = (mine, item) => mine.amount !== item.amount || mine.currency !==
 function ownVersion(expense) {
   const at = new Date(expense.dateIso || expense.createdAt || '');
   if (isNaN(at)) return null;
-  const firstLine = String(expense.desc || '').split('\n')[0].trim();
+  const firstLine = String(expense.desc || '').split(RECEIPT_HEADING)[0].split('\n')[0].trim();
   const mine = ownerVersion(expense);
   return { ...mine, title: expense.title || firstLine || expense.category || 'הוצאה', at: at.toISOString() };
 }
