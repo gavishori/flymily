@@ -288,6 +288,7 @@ function nearbyTip(nearby) {
 }
 
 function showResults(data, q, dest) {
+  document.dispatchEvent(new CustomEvent('flymily:quota', { detail: { left: data.searchesLeft } }));
   if (data.results[0]) {
     document.dispatchEvent(new CustomEvent('flymily:cheapest', { detail: { total: data.results[0].total, destination: dest.he } }));
   }
@@ -296,7 +297,6 @@ function showResults(data, q, dest) {
   box.innerHTML = `
     <div class="fl-results-head">
       <h3>${data.results.length ? `${data.results.length} הטיסות הזולות לכיוון ${esc(dest.he)}` : `לא נמצאו טיסות ישירות מהחברות ל${esc(dest.he)}`}</h3>
-      ${data.searchesLeft != null ? `<span class="muted">נותרו ${data.searchesLeft} שאילתות החודש</span>` : ''}
     </div>
     ${nearbyTip(data.nearby)}
     <div class="fl-cards">${cards}</div>
@@ -358,7 +358,7 @@ function resultsInView() {
   return !document.hidden && document.body.dataset.homeTab === 'flights' && !!document.querySelector('.container.home-mode');
 }
 
-// The dot sits on the "חפש טיסה" tab, and on "כל הנסיעות" while a trip is open and the tab isn't on screen
+// The dot sits on the flights tab, and on "כל הנסיעות" while a trip is open and the tab isn't on screen
 function finishSearch() {
   if (resultsInView()) delete document.body.dataset.flightSearch;
   else {
@@ -395,10 +395,23 @@ function setHomeTab(tab) {
   $('flightPanel').hidden = tab !== 'flights';
   $('pointsPanel').hidden = tab !== 'points';
   $('hotelPanel').hidden = tab !== 'hotels';
+  $('trackerPanel').hidden = tab !== 'tracker';
   document.dispatchEvent(new CustomEvent('flymily:tab', { detail: tab }));
   try { localStorage.setItem(DEFAULT_TAB_KEY, tab); } catch (_) {}
   clearDoneDot();
   drawProgressPill();
+}
+
+// The tracker hands over a pair of dates to search live
+function prefill({ to, depart, back, adults }) {
+  $('flTo').value = DESTINATIONS.find((d) => d.code === to)?.he || to;
+  $('flDepart').value = depart;
+  $('flReturn').value = back;
+  $('flAdults').value = adults;
+  $('flDepart').dispatchEvent(new Event('change'));
+  $('flAdults').closest('.sx-who').dispatchEvent(new Event('sync'));
+  setHomeTab('flights');
+  $('flSubmit').focus();
 }
 
 function suggestionsFor(text) {
@@ -517,6 +530,7 @@ function wireCalendar({ panel, button, depart, back, emptyLabel = 'יציאה ו
   };
 
   button.addEventListener('click', () => (panel.hidden ? open() : close()));
+  depart.addEventListener('change', syncButton);
   panel.addEventListener('click', (ev) => {
     const day = ev.target.closest('[data-day]');
     if (day) { pick(day.dataset.day); return; }
@@ -609,7 +623,8 @@ function wireAutocomplete(input, list) {
 
 function init() {
   wireAutocomplete($('flTo'), $('flSuggest'));
-  window.flymilyDest = { wire: wireAutocomplete, find: findDestination, calendar: wireCalendar };
+  window.flymilyDest = { wire: wireAutocomplete, find: findDestination, byCode: (code) => DESTINATIONS.find((d) => d.code === code), calendar: wireCalendar };
+  window.flymilyFlights = { prefill };
   wireCalendar({ panel: $('flCalendar'), button: $('flDateBtn'), depart: $('flDepart'), back: $('flReturn') });
   $('flightForm').addEventListener('submit', runSearch);
   document.querySelectorAll('#homeTabs [data-home-tab]').forEach((b) => {

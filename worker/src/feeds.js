@@ -55,7 +55,7 @@ const randomHex = (bytes) => [...crypto.getRandomValues(new Uint8Array(bytes))].
 const isDay = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const text = (v, max) => String(v ?? "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max);
 
-async function readJson(request) {
+export async function readJson(request) {
   const raw = await request.text();
   if (raw.length > 100_000) throw new HttpError(413, "too-large");
   try { return JSON.parse(raw); } catch { throw new HttpError(400, "bad-json"); }
@@ -85,7 +85,7 @@ const putItem = (env, tripId, item) => env.FEEDS.put(`item:${tripId}:${item.id}`
 
 let firebaseKeys = { keys: [], fetchedAt: 0 };
 
-async function verifyFirebaseToken(token) {
+export async function verifyFirebaseToken(token) {
   const parts = (token || "").split(".");
   if (parts.length !== 3) throw new HttpError(401, "sign-in");
   let header, payload;

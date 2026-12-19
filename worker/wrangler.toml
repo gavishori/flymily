@@ -6,3 +6,7 @@ compatibility_date = "2026-09-01"
 [[kv_namespaces]]
 binding = "FEEDS"
 id = "315b3840ad5f43da812ac2a10176649a"
+
+# Price tracker (tracker.js): a scan runs a few searches at a time, every two minutes
+[triggers]
+crons = ["*/2 * * * *"]

@@ -16,9 +16,13 @@
 //
 // Trip expense feeds (Chase alerts and cash, shared with one person per trip) are in feeds.js.
 //
+// The price tracker (a scheduled scan of one route, for the owner only) is in tracker.js.
+//
 // SERPAPI_KEY is a Worker secret: npx wrangler secret put SERPAPI_KEY
 
 import { feedsRoute, HttpError } from "./feeds.js";
+import { readBag, readFlights, searchesLeft, serp } from "./google.js";
+import { trackerRoute, trackerTick } from "./tracker.js";
 
 const ORIGIN_AIRPORT = "TLV";
 const ALLOWED_ORIGINS = ["https://gavishori.github.io", "http://localhost:5500", "http://localhost:5210"];
@@ -46,7 +50,7 @@ export default {
     // The Gmail script runs on Google's servers with no Origin; it proves itself with the trip's key instead
     if (url.pathname !== "/chase" && !ALLOWED_ORIGINS.includes(origin)) return reply({ error: "origin" }, 403, headers);
     try {
-      const feed = await feedsRoute(request, url, env);
+      const feed = (await feedsRoute(request, url, env)) || (await trackerRoute(request, url, env));
       if (feed) return reply(feed[0], feed[1], headers);
     } catch (e) {
       if (e instanceof HttpError) return reply({ error: e.message }, e.status, headers);
@@ -69,6 +73,11 @@ export default {
       console.error(e);
       return reply({ error: "upstream", detail: String(e.message || e) }, 502, headers);
     }
+  },
+
+  // Every two minutes (wrangler.toml): starts a price-tracker scan when one is due, and moves a running one along
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(trackerTick(env));
   },
 };
 
@@ -310,31 +319,6 @@ async function oneWay(from, to, date, times, q, env) {
   return { raw, flights: readFlights(raw).slice(0, LEG_POOL) };
 }
 
-function readFlights(raw) {
-  return [...(raw.best_flights || []), ...(raw.other_flights || [])]
-    .filter(f => Number.isFinite(f.price) && f.flights?.length)
-    .map(readLeg)
-    .sort((a, b) => a.price - b.price);
-}
-
-function readLeg(f) {
-  const first = f.flights[0], last = f.flights[f.flights.length - 1];
-  return {
-    price: f.price,
-    token: f.booking_token || null,
-    departureToken: f.departure_token || null,
-    airlines: [...new Set(f.flights.map(s => s.airline))],
-    logo: f.airline_logo || first.airline_logo || null,
-    flightNumbers: f.flights.map(s => s.flight_number).filter(Boolean),
-    from: first.departure_airport?.id,
-    to: last.arrival_airport?.id,
-    departs: first.departure_airport?.time,
-    arrives: last.arrival_airport?.time,
-    minutes: f.total_duration,
-    stops: (f.layovers || []).map(l => ({ airport: l.id, minutes: l.duration, overnight: !!l.overnight })),
-  };
-}
-
 function pairOneWays(outbound, inbound) {
   const pairs = [];
   for (const a of outbound) for (const b of inbound) pairs.push({ type: "two-tickets", total: a.price + b.price, legs: [a, b] });
@@ -423,17 +407,6 @@ const offersTotal = (offers) => offers.reduce((sum, o) => sum + o.price + o.bagC
 
 // Wording as Google shows it, for example "Free change" or "No refunds"
 const hasFreeChangeOrRefund = (conditions) => conditions.some(c => /free (change|cancel)|no change fee|fully refundable|full refund/i.test(c));
-
-// What one checked bag costs per passenger on one leg. Fees come without a currency and are taken to be
-// in the search's currency; a range such as "99-187" counts at its top, so the total never reads low.
-function readBag(bags) {
-  const text = bags.join(" | ");
-  if (/no checked bags/i.test(text)) return { bag: "none", fee: 0 };
-  if (/1st checked bag[^|]*free/i.test(text)) return { bag: "included", fee: 0 };
-  const fee = text.match(/1st checked bag:\s*[^\d|]*([\d,.]+)(?:\s*-\s*[^\d|]*([\d,.]+))?/i);
-  if (fee) return { bag: "fee", fee: Number((fee[2] || fee[1]).replace(/,/g, "")) };
-  return { bag: "unknown", fee: 0 };
-}
 
 // The cheapest offer sold by the airline itself that fits the search's terms. null = only agents sell it,
 // false = the airline sells it but not on those terms; throws if the check failed.
@@ -540,23 +513,4 @@ function readInsights(raw) {
   const i = raw?.price_insights;
   if (!i) return null;
   return { level: i.price_level || null, lowest: i.lowest_price ?? null, typical: i.typical_price_range || null };
-}
-
-async function searchesLeft(env) {
-  try {
-    const r = await fetch(`https://serpapi.com/account.json?api_key=${env.SERPAPI_KEY}`);
-    return (await r.json()).total_searches_left ?? null;
-  } catch { return null; }
-}
-
-// SerpApi answers a repeated query from its own free one-hour cache, so there's no second cache here.
-// Workers' free plan allows 50 subrequests per call, and a Cache API read or write counts as one.
-async function serp(params, env) {
-  const query = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
-  query.set("api_key", env.SERPAPI_KEY);
-  const r = await fetch("https://serpapi.com/search.json?" + query);
-  const data = await r.json();
-  // SerpApi reports "no flights for this search" as an error; that's an empty result, not a failure
-  if (data.error && !/no results|hasn't returned any results/i.test(data.error)) throw new Error(data.error);
-  return data;
 }

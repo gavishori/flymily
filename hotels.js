@@ -60,7 +60,7 @@ function render(hotels, hidden, left) {
   clearMarkers();
   const counts = [`${hotels.length} מלונות`];
   if (hidden) counts.push(`${hidden} הוסתרו לפי הסינון`);
-  if (left != null) counts.push(`נותרו ${left} שאילתות`);
+  document.dispatchEvent(new CustomEvent('flymily:quota', { detail: { left } }));
   $('htStatus').textContent = counts.join(' · ');
   list.innerHTML = hotels.length ? hotels.map(hotelCard).join('') : '<p class="muted">לא נמצאו מלונות לפי הסינון.</p>';
   if (!map) return;
