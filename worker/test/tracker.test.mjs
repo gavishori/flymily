@@ -165,3 +165,8 @@ test("nothing runs when paused, without an owner, or once the first departure da
   await trackerTick(nobody.env, start);
   assert.equal(nobody.state.searches, 0);
 });
+
+test("a bag counts as included only when the fare says so", () => {
+  const included = (text) => readQuotes({ best_flights: [flight(2000, "LOT", [text])] }, rt)[0].bagIncluded;
+  assert.deepEqual(["Checked baggage included", "1 free checked bag", "Checked baggage not included", "No free checked bag", "Checked baggage for a fee"].map(included), [true, true, false, false, false]);
+});

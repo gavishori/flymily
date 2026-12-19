@@ -121,7 +121,7 @@ export function readQuotes(raw, task) {
   return readFlights(raw).map((f) => ({
     ...task, base: f.price, airlines: f.airlines, flights: f.flightNumbers,
     stops: f.stops.length, via: f.stops.map((s) => s.airport), minutes: f.minutes, departs: f.departs, arrives: f.arrives,
-    bag: null, bagIncluded: f.extensions.some((e) => BAG_INCLUDED.test(e)),
+    bag: null, bagIncluded: f.extensions.some((e) => BAG_INCLUDED.test(e) && !/\bnot\b|\bno\b/i.test(e)),
     seller: null, direct: null, token: f.token, departureToken: f.departureToken,
   }));
 }
