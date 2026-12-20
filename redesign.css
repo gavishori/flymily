@@ -253,3 +253,10 @@ html body dialog#expenseModal#expenseModal > .footer{ grid-row: 4 !important; }
   html body[data-theme="dark"] dialog:is(#expenseModal#expenseModal#expenseModal#expenseModal, #journalModal#journalModal#journalModal#journalModal) :is(label, .field-label, .expense-meta-caption){ color: var(--ink) !important; }
   html body[data-theme="dark"] dialog:is(#expenseModal#expenseModal#expenseModal#expenseModal, #journalModal#journalModal#journalModal#journalModal) :is(.input, .location-btn, .fmt){ background-color: var(--bg) !important; color: var(--ink) !important; border-color: var(--border) !important; color-scheme: dark; }
 }
+
+/* Long trips: the browser lays out only the rows near the screen */
+#tblAllTimeline > tr, #tblExpenses > tr, #tblJournal > tr { content-visibility: auto; contain-intrinsic-size: auto 66px; }
+#tblAllTimeline > tr.exp-details, #tblExpenses > tr.exp-details, #tblJournal > tr.exp-details { contain-intrinsic-size: auto 120px; }
+@media (max-width: 820px) {
+  #tblAllTimeline td.title, #tblExpenses td.title { max-width: 100%; min-width: 0; overflow-x: hidden; }
+}

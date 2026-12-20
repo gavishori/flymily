@@ -1,7 +1,10 @@
 // Unified Firebase wrapper exposing the exact names script.js expects.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
-  getAuth,
+  initializeAuth,
+  indexedDBLocalPersistence,
+  browserSessionPersistence,
+  browserPopupRedirectResolver,
   onAuthStateChanged,
   signOut,
   signInWithEmailAndPassword,
@@ -11,7 +14,6 @@ import {
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
-  setPersistence,
   browserLocalPersistence
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
@@ -24,6 +26,8 @@ import {
   startAfter,
   serverTimestamp,
   deleteDoc,
+  deleteField,
+  writeBatch,
   doc,
   getDoc,
   setDoc,
@@ -71,9 +75,13 @@ export const db = _db;
 setLogLevel("error");
 
 // --- AUTH ---
-export const auth = getAuth(app);
-// Persist across tabs & restarts
-try { setPersistence(auth, browserLocalPersistence); } catch(e) { console.warn('setPersistence failed', e); }
+// Someone already signed in on this device: start without the Google sign-in helper. With it, phones load a
+// hidden Google frame before saying who is signed in, on every visit. The sign-in screen does need it ready,
+// so that its window opens on the click itself.
+let signedInHere = false;
+try { signedInHere = !!localStorage.getItem(`firebase:authUser:${firebaseConfig.apiKey}:${app.name}`); } catch(_) {}
+const persistence = [browserLocalPersistence, indexedDBLocalPersistence, browserSessionPersistence];
+export const auth = initializeAuth(app, signedInHere ? { persistence } : { persistence, popupRedirectResolver: browserPopupRedirectResolver });
 // Convenience named exports (used in a few places)
 export const onAuth = onAuthStateChanged;
 export const signOutUser = () => signOut(auth);
@@ -96,6 +104,8 @@ export const FB = {
   onSnapshot, query, where, orderBy, limit, startAfter,
   serverTimestamp,
   deleteDoc,
+  deleteField,
+  writeBatch: () => writeBatch(db),
   waitForPendingWrites: () => waitForPendingWrites(db)
 };
 
@@ -114,9 +124,9 @@ export async function signInWithGoogle(){
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   try {
-    return await signInWithPopup(auth, provider);
+    return await signInWithPopup(auth, provider, browserPopupRedirectResolver);
   } catch (e) {
-    if (e?.code === 'auth/popup-blocked') return signInWithRedirect(auth, provider);
+    if (e?.code === 'auth/popup-blocked') return signInWithRedirect(auth, provider, browserPopupRedirectResolver);
     throw e;
   }
 }
@@ -129,7 +139,7 @@ function showGoogleError(btn, e){
   console.error('google login failed', e);
 }
 
-getRedirectResult(auth).catch((e)=> showGoogleError(document.querySelector('[data-google-login]'), e));
+if (!signedInHere) getRedirectResult(auth).catch((e)=> showGoogleError(document.querySelector('[data-google-login]'), e));
 
 document.querySelectorAll('[data-google-login]').forEach((btn)=>{
   btn.addEventListener('click', async (ev)=>{

@@ -35,13 +35,12 @@ async function shrink(file) {
   return canvas.toDataURL('image/jpeg', 0.8);
 }
 
-async function read(file) {
-  const image = await shrink(file);
+async function ask(image, again = false) {
   const token = await window.auth?.currentUser?.getIdToken();
   if (!token) throw new Error('sign-in');
   const r = await fetch(API, {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ image }), referrerPolicy: 'no-referrer',
+    body: JSON.stringify({ image, again }), referrerPolicy: 'no-referrer',
   });
   const answer = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(answer.error || String(r.status));
@@ -51,7 +50,7 @@ async function read(file) {
 const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 // Fills what is still empty. An amount typed by hand or from Chase is never replaced.
-function fill(r) {
+function fill(r, checking = false) {
   const isNew = !$('expenseModal').dataset.id;
   const notes = [];
   const text = $('expText');
@@ -91,9 +90,23 @@ function fill(r) {
     }
   }
 
-  if (!r.balanced) notes.push('הפריטים לא מסתכמים לסה״כ. כדאי לעבור על הרשימה.');
+  if (!r.balanced) notes.push(checking ? 'הפריטים לא מסתכמים לסה״כ, קורא שוב...' : 'הפריטים לא מסתכמים לסה״כ. כדאי לעבור על הרשימה.');
   const count = r.items.length === 1 ? 'פריט אחד' : `${r.items.length} פריטים`;
-  say([`נוספו ${count} לתיאור.`, ...notes].join(' '), notes.length ? 'check' : 'done');
+  say([`נוספו ${count} לתיאור.`, ...notes].join(' '), checking ? 'busy' : notes.length ? 'check' : 'done');
+}
+
+const listShown = () => $('expText').querySelector('.rcpt')?.textContent;
+
+// The first answer is already in the form. A second reading replaces it only when it adds up and the list
+// wasn't edited meanwhile.
+async function readAgain(image, first, mine) {
+  const shown = listShown();
+  const second = await ask(image, true).catch((e) => { console.warn('second receipt reading failed', e); return null; });
+  if (mine !== scan) return;
+  const untouched = listShown() === shown;
+  if (second?.balanced && untouched) fill(second);
+  else if (untouched) fill(first);
+  else say(HINT);
 }
 
 async function onPicture(ev) {
@@ -103,10 +116,15 @@ async function onPicture(ev) {
   const mine = ++scan;
   const button = $('rcptBtn');
   button.disabled = true;
-  say('קורא את הקבלה... קבלה ארוכה יכולה לקחת עד דקה.', 'busy');
+  say('קורא את הקבלה... קבלה ארוכה יכולה לקחת עד חצי דקה.', 'busy');
   try {
-    const receipt = await read(file);
-    if (mine === scan) fill(receipt);
+    const image = await shrink(file);
+    const receipt = await ask(image);
+    if (mine !== scan) return;
+    const again = !receipt.balanced && receipt.items.length > 0;
+    fill(receipt, again);
+    button.disabled = false;
+    if (again) await readAgain(image, receipt, mine);
   } catch (e) {
     if (mine !== scan) return;
     if (!ERRORS[e.message]) console.error('receipt scan failed', e);
@@ -125,5 +143,6 @@ function reset() {
 
 $('rcptBtn').addEventListener('click', () => $('rcptFile').click());
 $('rcptFile').addEventListener('change', onPicture);
-$('expenseModal').addEventListener('close', reset);
+// The close event can arrive after the dialog was opened again for another expense
+$('expenseModal').addEventListener('close', () => { if (!$('expenseModal').open) reset(); });
 document.addEventListener('openExpenseModal', reset);

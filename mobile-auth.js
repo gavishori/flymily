@@ -118,20 +118,34 @@
     const viewportWidth = document.documentElement.clientWidth || window.innerWidth || 0;
     if (!viewportWidth) return;
 
-    document.querySelectorAll('body *').forEach((el) => {
-      if (!(el instanceof HTMLElement)) return;
-      if (el.closest('dialog[open]') && !el.closest('#expenseModal, #journalModal')) return;
-
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= viewportWidth + 1) return;
-
-      const tag = el.tagName.toLowerCase();
-      if (['html', 'body', 'script', 'style'].includes(tag)) return;
-
-      el.style.maxWidth = '100%';
-      el.style.minWidth = '0';
-      if (getComputedStyle(el).overflowX === 'visible') el.style.overflowX = 'hidden';
-    });
+    // Only the outermost wide elements of each pass are narrowed, all of them before anything is measured
+    // again. Measuring and narrowing one element at a time froze a long trip for seconds.
+    const narrowed = new Set();
+    for (let pass = 0; pass < 12; pass++) {
+      const wide = [];
+      const visit = (parent) => {
+        for (const el of parent.children) {
+          if (!(el instanceof HTMLElement) || ['SCRIPT', 'STYLE'].includes(el.tagName)) continue;
+          if (el.tagName === 'DIALOG' && el.open && !EDITOR_DIALOG_IDS.includes(el.id)) continue;
+          // Rows off screen aren't laid out (content-visibility); measuring inside them would force it
+          if (el.checkVisibility && !el.checkVisibility({ contentVisibilityAuto: true })) continue;
+          const width = el.getBoundingClientRect().width;
+          if (width > viewportWidth + 1 && !narrowed.has(el)) {
+            wide.push([el, getComputedStyle(el).overflowX === 'visible']);
+            continue;
+          }
+          visit(el);
+        }
+      };
+      visit(document.body);
+      if (!wide.length) return;
+      wide.forEach(([el, clips]) => {
+        narrowed.add(el);
+        el.style.maxWidth = '100%';
+        el.style.minWidth = '0';
+        if (clips) el.style.overflowX = 'hidden';
+      });
+    }
   }
 
   function scheduleRemoveHorizontalOverflow(delay = 80){

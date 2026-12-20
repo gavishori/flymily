@@ -746,6 +746,7 @@ function syncJournalSelectionUi(){
     try{
       const trip = state?.current || state?._lastTripObj;
       if(!trip) return;
+      staleTripViews.delete(view);
       if(view === 'overview' && typeof renderAllTimeline === 'function'){
         renderAllTimeline(trip, state.allSort || 'desc');
         if(typeof renderExpenseSummary === 'function') renderExpenseSummary(trip);
@@ -1237,7 +1238,7 @@ async function loadJournalOnly(){
   renderJournal(state.current, state.journalSort);
 }
 
-import { auth, db, FB, hardSignOut } from './firebase.js';
+import { auth, db, FB, hardSignOut } from './firebase.js?v=speed-20261219-2';
 try { window.hardSignOut = hardSignOut; } catch(_) {}
 
 // Safe Leaflet map init (prevents double-init)
@@ -1493,7 +1494,7 @@ const fxCache = new Map();
 async function fetchFx(query){
   for(let attempt = 0; attempt < 2; attempt++){
     try{
-      const r = await fetch(`https://api.frankfurter.dev/v1/${query}`);
+      const r = await fetch(`https://api.frankfurter.dev/v1/${query}`, { signal: AbortSignal.timeout?.(6000) });
       if(r.ok) return (await r.json()).rates;
     }catch(e){ console.error("Rates fetch failed:", e); }
   }
@@ -1516,6 +1517,12 @@ async function fetchRates(day = 'latest'){
   }
   fxCache.set(key, rates);
   return { ...rates };
+}
+
+// The day's rate when it was already fetched, so saving doesn't wait for it
+function cachedRates(day){
+  const rates = fxCache.get(`${day}|${state.current?.localCurrency || ''}`);
+  return rates ? { ...rates } : null;
 }
 
 async function fetchRatesOnce(day){
@@ -1627,6 +1634,7 @@ try{
   else { cur.setAttribute('data-active','1'); cur.hidden = false; }
 }catch(e){ console.error(e); }
 /* end patched switchToTab */
+    renderStaleView(tab);
 
     try{
       document.querySelectorAll('.tabview').forEach(v=>v.removeAttribute('data-active'));
@@ -2756,6 +2764,14 @@ function buildTripSummary(trip){
   };
 }
 
+// Opening a trip used to rewrite its summary every time, which came back as two redraws of the trip list
+function sameTripSummary(trip){
+  const listed = (state.trips || []).find(t=> t.id === trip?.id);
+  if(!listed) return false;
+  const key = (t)=>{ const s = buildTripSummary(t); return JSON.stringify([s.ownerUid, s.destination, s.start, s.end, s.localCurrency, s.people, s.types]); };
+  return key(listed) === key(trip);
+}
+
 async function upsertTripSummary(trip){
   try{
     const summary = buildTripSummary(trip);
@@ -3086,6 +3102,32 @@ function rowHTML(t, s){
   </div>`;
 }
 
+// The expense and journal tables are built when their view is shown. Building all three tables on every
+// load tripled the work for two that nobody was looking at.
+const staleTripViews = new Set();
+function renderStaleView(view){
+  if(!staleTripViews.delete(view) || !state.current) return;
+  if(view === 'overview') renderAllTimeline(state.current, state.allSort || 'desc');
+  else if(view === 'expenses') renderExpenses(state.current);
+  else if(view === 'journal') renderJournal(state.current);
+}
+
+function renderTripViews(t, { overviewShown = false } = {}){
+  const active = (document.querySelector('.tabview[data-active="1"]:not([hidden])') || document.querySelector('.tabview:not([hidden])'))?.id?.replace('view-', '') || 'overview';
+  ['overview', 'expenses', 'journal'].forEach(v=> staleTripViews.add(v));
+  if(overviewShown) staleTripViews.delete('overview');
+  renderStaleView(active);
+  const miniMap = ()=>{
+    if(state.currentTripId !== t.id || !document.getElementById('miniMap') || typeof initMiniMap !== 'function') return;
+    initMiniMap(state.current || t);
+    setTimeout(()=> invalidateMap(state.maps?.mini), 80);
+  };
+  if(active === 'meta') miniMap();
+  else setTimeout(miniMap, isMobileViewport() ? 720 : 260);
+  renderExpenseSummary(t);
+  return active;
+}
+
 function showView(view){
   try {
     // alias old/new names
@@ -3114,6 +3156,7 @@ function showView(view){
       if (hb) hb.hidden = isMobileViewport() ? true : (view !== 'overview');
     } catch(_e){}
     syncOverviewSelectActiveState(view);
+    renderStaleView(view);
   } catch(e){ /*log removed*/ }
 }
 
@@ -3129,6 +3172,7 @@ async function openTrip(id){
   state.overviewMode = 'all';
   try { localStorage.setItem('overviewMode', 'all'); } catch (_) {}
   try { syncOverviewTabLabel(); } catch (_) {}
+  let shownTrip = '';
   try{
     const cachedTrip = loadTripCache(state.user?.uid, id);
     if(cachedTrip){
@@ -3137,9 +3181,10 @@ async function openTrip(id){
       updateHeaderDestination();
       renderAllTimeline(state.current, state.allSort || 'desc');
       renderExpenseSummary(state.current);
+      shownTrip = JSON.stringify(cachedTrip);
     }
   }catch(_){}
-  await loadTrip();
+  await loadTrip({ shownTrip });
   try{
     if(isMobileViewport?.() && typeof window.__refreshMobileShell === 'function'){
       requestAnimationFrame(()=>{
@@ -3311,50 +3356,113 @@ const currencyDefaultCityMap = {
 // Enrich legacy expenses: fill missing title/locationName from coords or first line of description (best-effort)
 async function enrichLegacyExpenses(trip){
   try{
-    if(!trip || !trip.id) return;
-    const expObj = trip.expenses || {};
-    const ids = Object.keys(expObj);
-    if(!ids.length) return;
-    let changed = false;
-    let touched = 0;
-    for(const id of ids){
-      const e = expObj[id] || {};
-      const title = (e.title||'').toString().trim();
-      const loc   = (e.locationName||'').toString().trim();
-      const hasCoords = (e.lat!=null && e.lng!=null && isFinite(Number(e.lat)) && isFinite(Number(e.lng)));
+    if(!trip?.id || state.shared?.readOnly) return;
+    const expenses = trip.expenses || {};
+    const patch = {};
+    let lookups = 0;
+    for(const id of Object.keys(expenses)){
+      const e = expenses[id] || {};
+      const found = {};
+      const hasCoords = e.lat != null && e.lng != null && isFinite(Number(e.lat)) && isFinite(Number(e.lng));
       // Prefer: coords -> locationName, so titles become place/city (e.g., "Casa Karina")
-      if(!loc && hasCoords){
-        try{
-          const name = await reverseGeocodeCached(Number(e.lat), Number(e.lng));
-          if(name){
-            expObj[id].locationName = String(name).trim();
-            changed = true;
-          }
-        }catch(_){}
+      if(!String(e.locationName || '').trim() && hasCoords && lookups < 8){
+        lookups++; // found or not, so a trip full of nameless places doesn't ask the map service for each one
+        const name = String(await reverseGeocodeCached(Number(e.lat), Number(e.lng)) || '').trim();
+        if(name && !isCoordsText(name)) found.locationName = name;
       }
       // Retro: if title empty -> first line of description
-      const title2 = (expObj[id].title||'').toString().trim();
-      if(!title2){
-        const fromLoc = (expObj[id].locationName||'').toString().trim();
-        const fromLocHead = fromLoc ? fromLoc.split(',')[0].trim() : '';
-        const fromDesc = firstNonEmptyLine(expObj[id].desc || '');
-        const final = fromLocHead || fromDesc || '';
-        if(final){
-          expObj[id].title = final;
-          expObj[id].titleAuto = expObj[id].titleAuto || (fromLocHead ? 'location' : 'desc');
-          changed = true;
+      if(!String(e.title || '').trim()){
+        const fromLoc = String(found.locationName || e.locationName || '').split(',')[0].trim();
+        const title = fromLoc || firstNonEmptyLine(e.desc || '');
+        if(title){
+          found.title = title;
+          found.titleAuto = e.titleAuto || (fromLoc ? 'location' : 'desc');
         }
       }
-      if(changed) touched++;
-      if(touched >= 8) break; // avoid too many reverse-geocode calls per load
+      if(!Object.keys(found).length) continue;
+      Object.assign(e, found);
+      for(const [field, value] of Object.entries(found)) patch[`expenses.${id}.${field}`] = value;
     }
-    if(changed){
-      const ref = FB.doc(db,'trips', trip.id);
-      await FB.updateDoc(ref, { expenses: expObj });
-    }
+    if(!Object.keys(patch).length) return;
+    // Only the fields found: writing the whole list back could undo an expense saved in the meantime
+    await FB.updateDoc(FB.doc(db, 'trips', trip.id), Array.isArray(expenses) ? { expenses } : patch);
   }catch(_){}
 }
-async function loadTrip(){
+
+// What reverseGeocode answers when it finds no name
+const isCoordsText = (s)=> /^-?\d+\.\d+(,|$)/.test(String(s || '').trim());
+
+// ---- Saving: shown at once, written in the background ----
+
+// Shows an edited trip without asking the server for it again
+function showEditedTrip(t){
+  state._lastTripObj = t;
+  saveTripCache(state.user?.uid, t);
+  renderTripViews(t);
+}
+
+// Firestore queues the write while offline, so nothing waits for it. A refused write reloads the real trip
+// and hands back what was typed.
+function writeInBackground(tripId, write, { saved, refused } = {}){
+  Promise.resolve(write).then(()=> saved?.(), async (err)=>{
+    console.error('trip write refused', err);
+    if(state.currentTripId === tripId){ try{ await loadTrip(); }catch(_){} }
+    showToast('השמירה נכשלה ולא נשמרה בענן');
+    if(!document.querySelector('dialog[open]')) refused?.();
+  });
+}
+
+const itemRevision = new Map(); // a late answer about an item is dropped once the item was saved again or deleted
+function nextRevision(id){ const n = (itemRevision.get(id) || 0) + 1; itemRevision.set(id, n); return n; }
+
+// The place of a new item saved before the device's location arrived. {} when there is none.
+async function lookUpPlace(lat, lng){
+  try{
+    if(lat == null || lng == null){
+      const here = await __withTimeout(getCurrentLocationOnce(), 10000, null);
+      if(!here) return {};
+      ({ lat, lng } = here);
+    }
+    const name = String(await reverseGeocode(lat, lng) || '').trim();
+    saveLastLocation(lat, lng, name);
+    return { lat, lng, name: isCoordsText(name) ? '' : name };
+  }catch(_){ return {}; }
+}
+
+// Adds the exchange rate and the place to an item that is already saved and on screen
+async function completeItem(tripId, kind, id, revision, ratesWanted, placeWanted, toFields){
+  const [rates, place] = await Promise.all([
+    ratesWanted ? fetchRates(ratesWanted).catch(()=> null) : null,
+    placeWanted ? lookUpPlace(placeWanted.lat, placeWanted.lng) : {}
+  ]);
+  const found = { ...(rates && { rates }), ...(place.lat != null && toFields(place)) };
+  if(!Object.keys(found).length || itemRevision.get(id) !== revision) return;
+  if(state.current?.id === tripId && state.currentTripId === tripId){
+    const item = state.current[kind]?.[id];
+    if(!item) return;
+    Object.assign(item, found);
+    showEditedTrip(state.current);
+  }
+  const patch = {};
+  for(const [field, value] of Object.entries(found)) patch[`${kind}.${id}.${field}`] = value;
+  await FB.updateDoc(FB.doc(db, 'trips', tripId), patch);
+}
+
+// The open trip to edit. Expenses kept as a list by old versions become a map first, so one can be written alone.
+async function editableTrip(){
+  if(state.current?.id !== state.currentTripId) await loadTrip();
+  const t = state.current;
+  if(!t || t.id !== state.currentTripId) throw new Error('trip not loaded');
+  if(Array.isArray(t.expenses)){
+    t.expenses = { ...t.expenses };
+    await FB.updateDoc(FB.doc(db, 'trips', t.id), { expenses: t.expenses });
+  }
+  t.expenses = t.expenses || {};
+  t.journal = t.journal || {};
+  return t;
+}
+
+async function loadTrip({ shownTrip = '' } = {}){
   const perfNow = ()=> (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
   const loadPerf = { start: perfNow() };
   const ref = FB.doc(db, 'trips', state.currentTripId);
@@ -3404,39 +3512,8 @@ async function loadTrip(){
   if(t.rates && !missingBaseRates){ state.rates = t.rates; }
   const _r1=$('#rateUSDEUR'); const _r2=$('#rateUSDILS'); if(_r1) _r1.value = state.rates.USDEUR; if(_r2) _r2.value = state.rates.USDILS;
 
-  const activeViewEl = document.querySelector('.tabview[data-active="1"]:not([hidden])') || document.querySelector('.tabview:not([hidden])');
-  const activeViewId = activeViewEl?.id || 'view-overview';
-  const compactMobileLoad = isMobileViewport();
-  const scheduleViewRender = (targetViewId, renderFn, desktopDelay, mobileDelay)=>{
-    if(activeViewId === targetViewId){
-      renderFn();
-      return;
-    }
-    const delay = compactMobileLoad ? mobileDelay : desktopDelay;
-    setTimeout(()=>{
-      if(state.currentTripId === t.id) renderFn();
-    }, delay);
-  };
-  const renderOverviewNow = ()=>{
-    if (typeof renderAllTimeline === 'function') {
-      try { renderAllTimeline(t, state.allSort || 'desc'); } catch(_) {}
-    }
-  };
-  const renderExpensesNow = ()=> renderExpenses(t);
-  const renderJournalNow = ()=> renderJournal(t);
-  const renderMiniMapNow = ()=>{
-    const miniEl = document.getElementById('miniMap');
-    if (miniEl && typeof initMiniMap === 'function') {
-      initMiniMap(t);
-      setTimeout(()=> invalidateMap(state.maps?.mini), 80);
-    }
-  };
-
-  scheduleViewRender('view-overview', renderOverviewNow, 40, 40);
-  scheduleViewRender('view-expenses', renderExpensesNow, 120, 360);
-  scheduleViewRender('view-journal', renderJournalNow, 180, 500);
-  scheduleViewRender('view-meta', renderMiniMapNow, 260, 720);
-  renderExpenseSummary(t);
+  // The copy from the last visit is already on screen; when nothing changed it stays as it is
+  const activeViewId = renderTripViews(t, { overviewShown: !!shownTrip && shownTrip === JSON.stringify(t) });
   loadPerf.afterInitialRender = perfNow();
 
   // If trip dates overlap "today" on open → show quick actions popup
@@ -3481,9 +3558,7 @@ async function loadTrip(){
           state.rates = fixed.trip;
         }
         saveTripCache(state.user?.uid, t);
-        renderExpenseSummary(t);
-        renderExpensesNow();
-        renderOverviewNow();
+        renderTripViews(state.current || t);
       }
     }catch(e){ console.warn('rate repair failed', e); }
 
@@ -3495,7 +3570,7 @@ async function loadTrip(){
       if (Object.keys(patch).length) await FB.updateDoc(ref, patch);
     }catch(_){}
 
-    try{ await upsertTripSummary(t); }catch(_){}
+    try{ if(!sameTripSummary(t)) await upsertTripSummary(t); }catch(_){}
   }, 0);
 
   try{
@@ -4245,6 +4320,7 @@ async function fillExpenseTripSelect(){
   }catch(err){ console.warn('trip list for moving an expense failed', err); }
 }
 
+let editorSession = 0; // the item an open dialog belongs to, for answers that arrive late
 function openExpenseModal(e){try{ window._rebindTextColorDots(); }catch(_){}
 
   /*__OPEN_EXP_PREFILL__*/
@@ -4267,6 +4343,8 @@ function openExpenseModal(e){try{ window._rebindTextColorDots(); }catch(_){}
   fillExpenseTripSelect();
 
    $('#expenseModal').dataset.id = e?.id||'';
+  $('#expenseModal').dataset.session = String(++editorSession);
+  if(!e) fetchRates(rateDayOf()).catch(()=>{}); // ready by the time the expense is saved
   try{ const tEl=document.getElementById("expTitle"); if(tEl) tEl.value = e?.title || ""; }catch(_){ }
   $('#expText').innerHTML = (e?.descHtml || (e?.desc ? linkifyText(e.desc,'קישור') : '')) || '';
   enableLinkRemoval(document.getElementById('expText'));
@@ -4295,9 +4373,12 @@ $('#expLocationName').value = e?.locationName || '';
         if(!$('#expLocationName').value && cached.name) $('#expLocationName').value = cached.name;
         try{ updateExpLocationPreview(); }catch(_){ }
       }
+      const session = $('#expenseModal').dataset.session;
+      const stillOpen = ()=> $('#expenseModal').open && $('#expenseModal').dataset.session === session;
       getCurrentLocationOnce().then(({lat, lng})=>{
+        if(!stillOpen()) return;
         try{ setExpenseLocation(lat, lng, (document.getElementById('expLocationName')?.value||''), {persist:false}); }catch(_){ }
-        reverseGeocode(lat, lng).then(name=>{ try{ setExpenseLocation(lat, lng, name, {persist:true}); }catch(_){} });
+        reverseGeocode(lat, lng).then(name=>{ if(stillOpen()) try{ setExpenseLocation(lat, lng, name, {persist:true}); }catch(_){} });
       }).catch(()=>{});
     }
   }catch(_){ }
@@ -4349,15 +4430,9 @@ async function saveExpense(){
     const catVal = $('#expCat')?.value || '';
     if(catVal) localStorage.setItem(`flymily_last_category_${state.current?.id || 'x'}`, catVal);
   }catch(_){ }
-  // בדיקה כפויה של מיקום לפני שמירה
-  if ($('#expLocationName').value.trim() && !$('#expLat').value) {
-      if(typeof showToast === 'function') // showToast בוטל: לא מחפשים מיקום אוטומטית יותר;
-      await autoFetchCoords('exp');
-  }
-
-  const ref  = FB.doc(db,'trips', state.currentTripId);
-  const snap = await FB.getDoc(ref);
-  const t    = snap.exists() ? (snap.data()||{}) : {};
+  const t = await editableTrip();
+  if(!$('#expenseModal').open) return; // a second tap on save
+  const ref = FB.doc(db, 'trips', t.id);
 
   const currentExpense = t.expenses?.[$('#expenseModal').dataset.id] || {};
 
@@ -4373,42 +4448,25 @@ async function saveExpense(){
   }
   // A saved rate stays locked unless it was a placeholder or the expense moved to another day
   const sameDay = rateDayOf(currentExpense.dateIso || currentExpense.createdAt) === rateDayOf(_exp_dateIso);
-  const expenseRates = (currentExpense.rates && !isPlaceholderRates(currentExpense.rates) && sameDay)
+  const rateDay = rateDayOf(_exp_dateIso);
+  const lockedRates = (currentExpense.rates && !isPlaceholderRates(currentExpense.rates) && sameDay)
     ? currentExpense.rates
-    : await fetchRatesOnce(rateDayOf(_exp_dateIso));
+    : cachedRates(rateDay);
+  // Without the day's rate yet, the trip's rate stands in, flagged so it's replaced when the real one arrives
+  const expenseRates = lockedRates || { ...normalizeRatesShape(t.rates), estimated: true };
   const __exp_dt = new Date(_exp_dateIso);
   const __pad = n=>String(n).padStart(2,'0');
   const __exp_dateStr = `${__pad(__exp_dt.getDate())}/${__pad(__exp_dt.getMonth()+1)}/${__exp_dt.getFullYear()}`;
   const __exp_timeStr = `${__pad(__exp_dt.getHours())}:${__pad(__exp_dt.getMinutes())}`;
   
   const id = $('#expenseModal').dataset.id || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
-  t.expenses = t.expenses || {};
 
-  // Ensure we have a meaningful locationName/title when possible
-  let _locName = (document.getElementById('expLocationName')?.value || '').trim();
-  let _latVal = numOrNull($('#expLat').value);
-  let _lngVal = numOrNull($('#expLng').value);
+  const _locName = (document.getElementById('expLocationName')?.value || '').trim();
+  const _latVal = numOrNull($('#expLat').value);
+  const _lngVal = numOrNull($('#expLng').value);
   const _isNewExpense = !($('#expenseModal')?.dataset?.id || '');
-  if(_isNewExpense && !_locName && !$('#expLat').value && !$('#expLng').value){
-    try{
-      const currentLoc = await __withTimeout(getCurrentLocationOnce(), 2500, null);
-      if(!currentLoc) throw new Error('no location yet');
-      _latVal = currentLoc.lat;
-      _lngVal = currentLoc.lng;
-      try{ _locName = (await __withTimeout(reverseGeocode(_latVal, _lngVal), 2500, '') || '').trim(); }catch(_){ }
-      try{ await setExpenseLocation(_latVal, _lngVal, _locName, {persist:true}); }catch(_){ }
-    }catch(_){ }
-  }
-  if(!_locName && _latVal != null && _lngVal != null){
-    try{
-      const name = await __withTimeout(reverseGeocode(_latVal, _lngVal), 2500, '');
-      if(name){
-        _locName = String(name).trim();
-        const el = document.getElementById('expLocationName');
-        if(el) el.value = _locName;
-      }
-    }catch(_){ }
-  }
+  const _hasCoords = _latVal != null && _lngVal != null;
+  const _placeWanted = !_locName && (_isNewExpense || _hasCoords) ? { lat: _hasCoords ? _latVal : null, lng: _hasCoords ? _lngVal : null } : null;
 
   const _titleInput = (document.getElementById('expTitle')?.value || '').trim();
   const _nameFromLoc = _cleanPlaceLabel(_locName ? _locName.split(',')[0].trim() : '');
@@ -4416,11 +4474,12 @@ async function saveExpense(){
   const _fromDesc = firstNonEmptyLine((document.getElementById('expText')?.textContent||'').trim());
   const _finalTitle = _titleInput || _nameFromLoc || _fromDesc || _destCity || '';
 
-  t.expenses[id] = {
+  const expense = {
+    ...currentExpense,
     title: _finalTitle,
     desc: (document.getElementById('expText')?.textContent||'').trim(),
     descHtml: sanitizeExpenseNoLinks(document.getElementById('expText')?.innerHTML||'').trim(),
-    category: $('#expCat').value.trim(),
+    category: $('#expCat').value.trim() || 'אחר',
     amount: Number($('#expAmount').value||0),
     currency: $('#expCurr').value,
     locationName: _locName,
@@ -4436,17 +4495,32 @@ async function saveExpense(){
   // Another trip was picked: the expense is written there and leaves this one. A copied Chase or cash
   // item stays in externalImported here, so it isn't copied back in, and leaves this trip's shared page.
   const targetTripId = document.getElementById('expTrip')?.value;
-  const moving = !!targetTripId && targetTripId !== state.currentTripId;
+  const moving = !!targetTripId && targetTripId !== t.id;
+  const revision = nextRevision(id);
+  let write;
   if(moving){
-    await FB.updateDoc(FB.doc(db, 'trips', targetTripId), { [`expenses.${id}`]: t.expenses[id] });
     delete t.expenses[id];
+    write = FB.writeBatch();
+    write.update(FB.doc(db, 'trips', targetTripId), { [`expenses.${id}`]: expense });
+    write.update(ref, { [`expenses.${id}`]: FB.deleteField() });
+    write = write.commit();
+  } else {
+    t.expenses[id] = expense;
+    write = FB.updateDoc(ref, { [`expenses.${id}`]: expense });
   }
-
-  await FB.updateDoc(ref, { expenses: t.expenses, rates: t.rates });
-  document.dispatchEvent(new CustomEvent('flymily:expenses-saved', { detail: { id: state.currentTripId, expenses: t.expenses, externalImported: t.externalImported } }));
+  writeInBackground(t.id, write, {
+    saved: ()=> document.dispatchEvent(new CustomEvent('flymily:expenses-saved', { detail: { id: t.id, expenses: t.expenses, externalImported: t.externalImported } })),
+    refused: ()=> openExpenseModal({ ...expense, id: _isNewExpense ? '' : id })
+  });
+  if(!lockedRates || _placeWanted){
+    completeItem(moving ? targetTripId : t.id, 'expenses', id, revision, lockedRates ? null : rateDay, _placeWanted, ({ lat, lng, name })=>({
+      lat, lng, ...(name && { locationName: name }), ...(name && !_titleInput && { title: _cleanPlaceLabel(name.split(',')[0].trim()) })
+    })).catch((e)=> console.warn('expense details failed', e));
+  }
+  const movedTo = document.getElementById('expTrip')?.selectedOptions?.[0]?.textContent?.replace(/^(עתידית|פעילה) · /, '').split(' · ')[0];
   $('#expenseModal').close();
-  showToast(moving ? `ההוצאה הועברה ל${document.getElementById('expTrip')?.selectedOptions?.[0]?.textContent?.split(' · ')[0] || 'נסיעה אחרת'}` : 'ההוצאה נשמרה');
-  await loadTrip();
+  showToast(moving ? `ההוצאה הועברה ל${movedTo || 'נסיעה אחרת'}` : 'ההוצאה נשמרה');
+  showEditedTrip(t);
 }
 
  
@@ -4798,88 +4872,44 @@ document.addEventListener('click', handleGlobalDeleteClicks);
 
 // Added a separate delete function for expenses
 async function deleteExpense(id){
-  const tid = state.currentTripId;
-  if(!tid || !id) return;
-  const ref = FB.doc(db,'trips', tid);
-  const snap = await FB.getDoc(ref);
-  const t = snap.data() || {};
-  if(t.expenses && t.expenses[id]){
-    delete t.expenses[id];
-    await FB.updateDoc(ref, { expenses: t.expenses });
-    showToast('הוצאה נמחקה');
-    await loadTrip();
-  }
+  if(!state.currentTripId || !id) return;
+  const t = await editableTrip();
+  if(!t.expenses[id]) return;
+  delete t.expenses[id];
+  nextRevision(id);
+  writeInBackground(t.id, FB.updateDoc(FB.doc(db, 'trips', t.id), { [`expenses.${id}`]: FB.deleteField() }), {
+    saved: ()=> document.dispatchEvent(new CustomEvent('flymily:expenses-saved', { detail: { id: t.id, expenses: t.expenses, externalImported: t.externalImported } }))
+  });
+  showToast('הוצאה נמחקה');
+  showEditedTrip(t);
 }
 
 // Added a new delete function for journal entries
 
-// ---- Local-refresh bulk delete: instant UI, background sync ----
 async function deleteJournalBulkLocal(ids){
-  if(!Array.isArray(ids) || ids.length===0) return;
-  const tid = state.currentTripId;
-  if(!tid) return;
-  // 1) Update local state
-  if(!state.current) state.current = { id: tid, journal:{} };
-  let removed = 0;
-  for(const id of ids){
-    if(state.current.journal && state.current.journal[id]){
-      delete state.current.journal[id];
-      removed++;
-    }
+  if(!Array.isArray(ids) || !ids.length || !state.currentTripId) return 0;
+  const t = await editableTrip();
+  const found = ids.filter(id=> t.journal[id]);
+  if(!found.length) return 0;
+  const patch = {};
+  for(const id of found){
+    delete t.journal[id];
+    nextRevision(id);
+    patch[`journal.${id}`] = FB.deleteField();
   }
-  // 2) Instant re-render (no network)
-  renderJournal(state.current, state.journalSort);
-  try{ renderAllTimeline(state.current, state.allSort); }catch(_){}
+  writeInBackground(t.id, FB.updateDoc(FB.doc(db, 'trips', t.id), patch));
+  showToast(found.length === 1 ? 'רישום יומן נמחק' : `נמחקו ${found.length} רישומים`);
+  showEditedTrip(t);
   try{
     if(state.gpx?.enabled){
       __refreshGpxFromCurrent();
       __renderGpxPanel();
     }
   }catch(_){}
-  showToast(`נמחקו ${removed} רישומים`);
-  // 3) Background sync (best-effort)
-  try{
-    const ref = FB.doc(db,'trips', tid);
-    await FB.updateDoc(ref, { journal: state.current.journal });
-  }catch(e){
-  }
+  return found.length;
 }
-async function deleteJournal(id){
-  const tid = state.currentTripId;
-  if(!tid || !id) return;
 
-  // Update local state immediately so the row disappears now
-  try{
-    if(state.current && state.current.journal && state.current.journal[id]){
-      delete state.current.journal[id];
-      renderJournal(state.current, state.journalSort);
-      try{ renderAllTimeline(state.current, state.allSort); }catch(_){}
-      try{
-        if(state.gpx?.enabled){
-          __refreshGpxFromCurrent();
-          __renderGpxPanel();
-        }
-      }catch(_){}
-    }
-  }catch(_){}
-
-  // Persist: overwrite the journal map (Firestore ignores undefined field updates)
-  const ref = FB.doc(db,'trips', tid);
-  const snap = await FB.getDoc(ref);
-  const t = snap.data() || {};
-  if(t.journal && t.journal[id]){
-    delete t.journal[id];
-    await FB.updateDoc(ref, { journal: t.journal });
-    showToast('רישום יומן נמחק');
-    await loadTrip();
-    try{
-      if(state.gpx?.enabled){
-        __refreshGpxFromCurrent();
-        __renderGpxPanel();
-      }
-    }catch(_){}
-  }
-}
+const deleteJournal = (id)=> deleteJournalBulkLocal(id ? [id] : []);
 
 
 function handleGlobalCurrencyClick(e){
@@ -6116,6 +6146,7 @@ function openJournalModal(j) {try{ window._rebindTextColorDots(); }catch(_){}
 
   try{ document.querySelector('#journalModal .input.rtf').style.paddingBottom='72px'; }catch(_){}
   $('#journalModal').dataset.id = j?.id || '';
+  $('#journalModal').dataset.session = String(++editorSession);
   document.getElementById('jrText').innerHTML = (j?.html || j?.text || '').trim();
   enableLinkRemoval(document.getElementById('jrText'));
   $('#jrTitle').value = j?.title || '';
@@ -6134,10 +6165,13 @@ function openJournalModal(j) {try{ window._rebindTextColorDots(); }catch(_){}
 	        if(!$('#jrPlaceName').value && cached.name) $('#jrPlaceName').value = cached.name;
 	        try{ updateJrLocationPreview(); }catch(_){ }
 	      }
+	      const session = $('#journalModal').dataset.session;
+	      const stillOpen = ()=> $('#journalModal').open && $('#journalModal').dataset.session === session;
 	      getCurrentLocation((lat, lng)=>{
+	        if(!stillOpen()) return;
 	        try{ setJournalLocation(lat, lng, (document.getElementById('jrPlaceName')?.value||''), {persist:false}); }catch(_){ }
 	        // Persist for next entry
-	        reverseGeocode(lat, lng).then(name=>{ try{ setJournalLocation(lat, lng, name, {persist:true}); }catch(_){} });
+	        reverseGeocode(lat, lng).then(name=>{ if(stillOpen()) try{ setJournalLocation(lat, lng, name, {persist:true}); }catch(_){} });
 	      });
 	    }
 	  }catch(_){ }
@@ -6170,34 +6204,16 @@ function openJournalModal(j) {try{ window._rebindTextColorDots(); }catch(_){}
 }
 
 async function saveJournal() {
-  const ref = FB.doc(db, 'trips', state.currentTripId);
-  const snap = await FB.getDoc(ref);
-// ---------------------------------------
-  const t = snap.exists() ? (snap.data() || {}) : {};
+  const t = await editableTrip();
+  if(!$('#journalModal').open) return; // a second tap on save
+  const ref = FB.doc(db, 'trips', t.id);
 
   const existingId = $('#journalModal').dataset.id || '';
-  const isInitialCreate = !existingId;
   const id = existingId || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
-  t.journal = t.journal || {};
-
   const prev = t.journal[id] || {};
 
-  if(
-    isInitialCreate &&
-    !($('#jrPlaceName')?.value || '').trim() &&
-    !$('#jrLat').value &&
-    !$('#jrLng').value
-  ){
-    try{
-      const currentLoc = await __withTimeout(getCurrentLocationOnce(), 2500, null);
-      if(!currentLoc) throw new Error('no location yet');
-      let displayName = '';
-      try{ displayName = await __withTimeout(reverseGeocode(currentLoc.lat, currentLoc.lng), 2500, ''); }catch(_){ }
-      await setJournalLocation(currentLoc.lat, currentLoc.lng, displayName, {persist:true});
-    }catch(_){ }
-  }
-
-  t.journal[id] = {
+  const entry = {
+    ...prev,
     text: (document.getElementById('jrText').innerText || '').trim(),
     html: (document.getElementById('jrText').innerHTML || '').trim(),
     title: ($('#jrTitle').value.trim()),
@@ -6226,14 +6242,22 @@ async function saveJournal() {
   const __dt = new Date(_jr_dateIso);
   const pad2 = n => String(n).padStart(2, '0');
 
-  t.journal[id].dateIso = _jr_dateIso;
-  t.journal[id].date    = `${pad2(__dt.getDate())}/${pad2(__dt.getMonth()+1)}/${__dt.getFullYear()}`;
-  t.journal[id].time    = `${pad2(__dt.getHours())}:${pad2(__dt.getMinutes())}`;
+  entry.dateIso = _jr_dateIso;
+  entry.date    = `${pad2(__dt.getDate())}/${pad2(__dt.getMonth()+1)}/${__dt.getFullYear()}`;
+  entry.time    = `${pad2(__dt.getHours())}:${pad2(__dt.getMinutes())}`;
 
-  await FB.updateDoc(ref, { [`journal.${id}`]: t.journal[id] });
+  t.journal[id] = entry;
+  const revision = nextRevision(id);
+  writeInBackground(t.id, FB.updateDoc(ref, { [`journal.${id}`]: entry }), {
+    refused: ()=> openJournalModal({ ...entry, id: existingId })
+  });
+  if(!existingId && !entry.placeName && entry.lat == null && entry.lng == null){
+    completeItem(t.id, 'journal', id, revision, null, { lat: null, lng: null }, ({ lat, lng, name })=>({ lat, lng, ...(name && { placeName: name }) }))
+      .catch((e)=> console.warn('journal place failed', e));
+  }
   $('#journalModal').close();
   showToast('רישום יומן נשמר');
-  await loadTrip();
+  showEditedTrip(t);
 }
 
 // Journal modal location actions (compact UI + editor dialog)
@@ -8440,6 +8464,7 @@ async function importKMLFromFile(file){
     t.journal = t.journal || {};
 
     let added = 0;
+    const journalPatch = {};
     points.forEach(p=>{
       const id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()+Math.random()));
       
@@ -8452,7 +8477,7 @@ async function importKMLFromFile(file){
       const __timeStr = `${pad2(__dt.getHours())}:${pad2(__dt.getMinutes())}`;
 
       // 2. בניית אובייקט היומן
-      t.journal[id] = {
+      journalPatch[`journal.${id}`] = {
         text: p._desc || '',
         placeName: p._name || '',
         placeUrl: '',
@@ -8468,7 +8493,7 @@ async function importKMLFromFile(file){
       added++;
     });
 
-    await FB.updateDoc(ref, { [`journal.${id}`]: t.journal[id] });
+    await FB.updateDoc(ref, journalPatch);
     if(typeof toast==='function') toast(`ייבוא KML הושלם — נוספו ${added} נקודות ליומן`);
     if(!opts.suppressReload){
       await loadTrip();
@@ -10262,7 +10287,8 @@ document.addEventListener('DOMContentLoaded', ()=>{
       updateCounter();
     }
 
-    input.addEventListener('input', runSearch);
+    let typing = 0;
+    input.addEventListener('input', ()=>{ clearTimeout(typing); typing = setTimeout(runSearch, 160); });
     input.addEventListener('keydown', (e)=>{
       if (e.key === 'Enter'){
         e.preventDefault();
@@ -10336,7 +10362,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
     if(!email || !pass){ setErr('אנא מלא אימייל וסיסמה'); return; }
     setErr('מתחבר...');
     try{
-      await import('./firebase.js').then(async (m) => {
+      await import('./firebase.js?v=speed-20261219-2').then(async (m) => {
         const FBNS = window.FB || m.FB;
         const auth = window.auth || m.auth;
         if (!FBNS || !auth) throw new Error('Firebase Auth לא אותחל');

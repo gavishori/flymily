@@ -1,25 +1,33 @@
-// Reads a photographed receipt into text: POST /receipt { image: "data:image/jpeg;base64,..." }
+// Reads a photographed receipt into text: POST /receipt { image: "data:image/jpeg;base64,...", again?: true }
 //   -> { store, date, time, currency, items: [{ name, qty, price }], extras: [{ name, price }], total, balanced }
 // The picture goes to Cloudflare's own AI models (the AI binding) and is never stored.
 // Signed-in FLYMILY users only. The free plan stops at 10,000 AI units a day instead of charging;
-// a receipt takes about 60 to 150.
+// a receipt takes about 50 to 100.
+//
+// The answer comes as plain lines, not JSON: writing it is most of the wait, and lines are half as long.
+// An answer that doesn't add up is returned as it is; the app shows it and asks again (again: true), which
+// goes to another model.
 
 import { HttpError, verifyFirebaseToken } from "./feeds.js";
 
 const READER = "@cf/meta/llama-4-scout-17b-16e-instruct";
-const SECOND_READER = "@cf/google/gemma-4-26b-a4b-it"; // asked only when the first answer doesn't add up
+const SECOND_READER = "@cf/google/gemma-4-26b-a4b-it";
 const SECOND_READER_MS = 40_000;
 const MAX_BODY = 3_000_000;
 
-const PROMPT = `You read shop and restaurant receipts. Copy only what is printed; never invent or guess a line. Return JSON only:
-{"store":string|null,"date":string|null,"time":"HH:MM"|null,"currency":"ISO code"|null,"items":[{"name":string,"qty":number,"price":number}],"extras":[{"name":string,"price":number}],"total":number|null}
-date: copied exactly as printed, digits and separators in the same order.
-time: 24-hour clock.
-currency: only when a currency sign, code or the shop's address makes it clear.
-items: every purchased product in printed order. name exactly as printed, in its own language. price is the line total, not the unit price. qty is 1 unless printed.
-extras: discounts (negative), tax added on top, tip, service and fees. Leave out subtotal, payment method, change, and VAT that is already included in the prices.
-total: the final amount paid.
-If the picture is not a receipt return {"items":[],"extras":[],"total":null}.`;
+const PROMPT = `You read shop and restaurant receipts. Copy only what is printed; never invent or guess a line. Answer in plain lines only, no other text:
+store: name
+date: exactly as printed, digits and separators in the same order
+time: HH:MM, 24-hour clock
+currency: ISO code, only when a currency sign, code or the shop's address makes it clear
+then one line for every purchased product, in printed order:
++name|qty|price
+name exactly as printed, in its own language. price is the line total, not the unit price. qty is 1 unless printed.
+then one line for each discount (negative price), tax added on top, tip, service or fee:
+*name|price
+Leave out subtotal, payment method, change, and any VAT printed as included (כולל מע"מ, incl. VAT).
+total: the final amount paid, copied as printed, never calculated
+Leave out a line that isn't printed. If the picture is not a receipt answer only: none`;
 
 export async function receiptRoute(request, url, env) {
   if (url.pathname !== "/receipt") return null;
@@ -28,33 +36,27 @@ export async function receiptRoute(request, url, env) {
   if (Number(request.headers.get("Content-Length")) > MAX_BODY) throw new HttpError(413, "too-large");
   const raw = await request.text();
   if (raw.length > MAX_BODY) throw new HttpError(413, "too-large");
-  let image;
-  try { image = JSON.parse(raw).image; } catch { throw new HttpError(400, "bad-json"); }
+  let image, again;
+  try { ({ image, again } = JSON.parse(raw)); } catch { throw new HttpError(400, "bad-json"); }
   if (typeof image !== "string" || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(image)) throw new HttpError(400, "image");
 
-  const receipt = await readReceipt(env, image);
+  const receipt = await readReceipt(env, image, again === true);
   if (!receipt.items.length && receipt.total == null) throw new HttpError(422, "not-a-receipt");
   return [receipt, 200];
 }
 
-export async function readReceipt(env, image) {
-  let first = null;
+export async function readReceipt(env, image, again = false) {
   let failure = null;
-  try { first = await ask(env, READER, image); } catch (e) { failure = e; }
-  if (first?.balanced) return first;
+  const attempt = (model) => ask(env, model, image).catch((e) => { failure ||= e; return null; });
+  const first = again ? null : await attempt(READER);
+  if (first) return first;
   if (failure && isDailyLimit(failure)) throw new HttpError(429, "daily-limit");
-  // A picture both readers find empty isn't worth a second wait
-  if (first && !first.items.length && first.total == null) return first;
   let timer;
   const tooSlow = new Promise((resolve) => { timer = setTimeout(resolve, SECOND_READER_MS, null); });
-  const second = await Promise.race([ask(env, SECOND_READER, image).catch((e) => { failure ||= e; return null; }), tooSlow]);
+  const second = await Promise.race([attempt(SECOND_READER), tooSlow]);
   clearTimeout(timer);
-  const best = second?.balanced ? second : first || second;
-  if (!best) {
-    if (failure && isDailyLimit(failure)) throw new HttpError(429, "daily-limit");
-    throw new HttpError(502, "reader");
-  }
-  return best;
+  if (second) return second;
+  throw failure && isDailyLimit(failure) ? new HttpError(429, "daily-limit") : new HttpError(502, "reader");
 }
 
 const isDailyLimit = (e) => /neurons|daily|4006|\b3036\b/i.test(String(e?.message || e));
@@ -68,11 +70,26 @@ async function ask(env, model, image) {
   return cleanReceipt(parseAnswer(answer?.choices?.[0]?.message?.content ?? answer?.response));
 }
 
-// Models wrap their JSON in a code fence, or hand it over already parsed
+// The "+" is sometimes left out, so any other line with a "|" is an item
 export function parseAnswer(content) {
-  if (content && typeof content === "object") return content;
-  const text = String(content || "");
-  return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+  const answer = { items: [], extras: [] };
+  const known = (v) => (/^(none|null|n\/a|unknown|-)?$/i.test(v) ? "" : v);
+  for (const line of String(content ?? "").split("\n").map((l) => l.trim())) {
+    const parts = line.replace(/^[+*]/, "").split("|").map((part) => part.trim());
+    if (parts.length > 1) {
+      const price = parts.pop();
+      if (line.startsWith("*")) answer.extras.push({ name: parts.join(" "), price });
+      else {
+        const qty = parts.length > 1 ? parts.pop() : 1;
+        answer.items.push({ name: parts.join(" "), qty, price });
+      }
+      continue;
+    }
+    const field = /^(store|date|time|currency|total):\s*(.*)$/i.exec(line);
+    if (field) answer[field[1].toLowerCase()] = known(field[2]);
+  }
+  if (!answer.items.length && !answer.total && !/^\W*none\W*$/i.test(String(content ?? ""))) throw new Error("unreadable answer");
+  return answer;
 }
 
 export function cleanReceipt(r) {
@@ -86,7 +103,14 @@ export function cleanReceipt(r) {
     .filter((l) => l.price != null && (l.name || l.price));
   const items = lines(r.items).filter((l) => l.name);
   let extras = lines(r.extras).map(({ name, price }) => ({ name, price })).filter((l) => l.price);
-  const total = number(r.total);
+  let total = number(r.total);
+  // "כולל מע״מ" is already inside the prices. Some answers add it to the total anyway.
+  const inside = extras.filter((e) => /כולל|\bincl/i.test(e.name));
+  if (inside.length) {
+    extras = extras.filter((e) => !inside.includes(e));
+    const sum = [...items, ...extras].reduce((all, l) => all + l.price, 0);
+    if (total != null && Math.abs(sum + inside.reduce((all, l) => all + l.price, 0) - total) < 0.015) total = Math.round(sum * 100) / 100;
+  }
   const addsUp = (list) => total != null && Math.abs([...items, ...list].reduce((sum, l) => sum + l.price, 0) - total) < 0.015;
   let balanced = items.length > 0 && addsUp(extras);
   if (!balanced && items.length) {
@@ -99,7 +123,7 @@ export function cleanReceipt(r) {
   }
   return {
     store: text(r.store, 80), date: text(r.date, 20), time: /^([01]?\d|2[0-3]):[0-5]\d/.exec(text(r.time, 8))?.[0].padStart(5, "0") || "",
-    currency: /^[A-Z]{3}$/.test(r.currency) ? r.currency : "",
+    currency: /^[A-Z]{3}$/.test(r.currency) ? r.currency : /[א-ת]{2}/.test(items.map((i) => i.name).join(" ")) ? "ILS" : "",
     items, extras: extras.map((e) => ({ ...e, name: e.name || "תוספת" })), total, balanced,
   };
 }

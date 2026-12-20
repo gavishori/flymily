@@ -8,12 +8,17 @@ const good = { store: "SAFEWAY", date: "06/02/27", time: "18:42", currency: "USD
 const wrong = { ...good, total: 99 };
 const env = (...answers) => {
   const asked = [];
-  return { asked, AI: { run: async (model) => { asked.push(model); const a = answers.shift(); if (a instanceof Error) throw a; return { response: "```json\n" + JSON.stringify(a) + "\n```" }; } } };
+  return { asked, AI: { run: async (model) => { asked.push(model); const a = answers.shift(); if (a instanceof Error) throw a; return { response: lines(a) }; } } };
 };
+const lines = (r) => [`store: ${r.store}`, `date: ${r.date}`, `time: ${r.time}`, `currency: ${r.currency}`, ...r.items.map((i) => `+${i.name}|${i.qty}|${i.price}`), ...r.extras.map((e) => `*${e.name}|${e.price}`), `total: ${r.total}`].join("\n");
 
-test("a fenced or already parsed answer is read", () => {
-  assert.deepEqual(parseAnswer('```json\n{"total":1}\n```'), { total: 1 });
-  assert.deepEqual(parseAnswer({ total: 1 }), { total: 1 });
+test("an answer in lines is read", () => {
+  assert.deepEqual(cleanReceipt(parseAnswer(lines(good))), { ...cleanReceipt(good) });
+  const loose = parseAnswer("```\nstore: null\nMILK | 2 | $4.99\n+A|B|1|3.00\nBREAK\n*TAX 10.1%|1.00\nTotal: 8.99 USD\n```");
+  assert.deepEqual(loose, { items: [{ name: "MILK", qty: "2", price: "$4.99" }, { name: "A B", qty: "1", price: "3.00" }], extras: [{ name: "TAX 10.1%", price: "1.00" }], store: "", total: "8.99 USD" });
+  assert.equal(cleanReceipt(loose).balanced, true);
+  assert.deepEqual(parseAnswer("none"), { items: [], extras: [] });
+  assert.throws(() => parseAnswer("I cannot read this picture"));
 });
 
 test("items, discounts and tax add up to the total", () => {
@@ -26,19 +31,26 @@ test("VAT already inside the prices is dropped", () => {
   assert.deepEqual([r.balanced, r.extras], [true, []]);
 });
 
+test("VAT printed as included never raises the total, and a Hebrew receipt is in shekels", () => {
+  const items = [{ name: "חלב", price: 40 }, { name: "שקית", price: 5.6 }];
+  for (const total of [52.56, 45.6]) {
+    const r = cleanReceipt({ items, extras: [{ name: 'כולל מע"מ', price: 6.96 }], total });
+    assert.deepEqual([r.total, r.extras, r.balanced, r.currency], [45.6, [], true, "ILS"]);
+  }
+});
+
 test("junk in an answer is cleaned", () => {
   const r = cleanReceipt({ items: [{ name: "A", price: "abc" }, { price: 3 }, null, { name: "B", price: 2 }], extras: "x", total: null, currency: "dollars", time: "9:05" });
   assert.deepEqual([r.items, r.extras, r.total, r.currency, r.time, r.balanced], [[{ name: "B", qty: 1, price: 2 }], [], null, "", "09:05", false]);
 });
 
-test("the second reader is asked only when the first doesn't add up", async () => {
-  const once = env(good);
-  assert.equal((await readReceipt(once, "x")).balanced, true);
+test("an answer that doesn't add up comes back at once, and the second reader only when asked again", async () => {
+  const once = env(wrong, good);
+  assert.equal((await readReceipt(once, "x")).balanced, false);
   assert.equal(once.asked.length, 1);
-  const twice = env(wrong, good);
-  assert.equal((await readReceipt(twice, "x")).total, 10.15);
-  assert.equal(twice.asked.length, 2);
-  assert.equal((await readReceipt(env(wrong, new Error("down")), "x")).balanced, false);
+  const again = env(good);
+  assert.equal((await readReceipt(again, "x", true)).balanced, true);
+  assert.match(again.asked[0], /gemma/);
   assert.equal((await readReceipt(env(new Error("down"), good), "x")).balanced, true);
 });
 
