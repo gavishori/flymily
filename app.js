@@ -1238,7 +1238,7 @@ async function loadJournalOnly(){
   renderJournal(state.current, state.journalSort);
 }
 
-import { auth, db, FB, hardSignOut } from './firebase.js?v=trip-20261221-1';
+import { auth, db, FB, hardSignOut } from './firebase.js?v=trip-20261222-place-1';
 try { window.hardSignOut = hardSignOut; } catch(_) {}
 
 // Safe Leaflet map init (prevents double-init)
@@ -5220,10 +5220,9 @@ function loadLastLocation(){
     return d;
   }catch(_){ return null; }
 }
-function updateLocationButtonLabel(kind, name){
+function updateJrLocationButtonLabel(name){
   try{
-    const buttonId = kind === 'journal' ? 'btnEditJrLocation' : 'btnEditExpLocation';
-    const btn = document.getElementById(buttonId);
+    const btn = document.getElementById('btnEditJrLocation');
     if(!btn) return;
     const label = btn.querySelector('.journal-location-trigger-label');
     const text = String(name || '').trim() || 'מיקום / עריכה';
@@ -5235,10 +5234,12 @@ function updateLocationButtonLabel(kind, name){
 }
 function updateExpLocationPreview(){
   try{
-    const prev = document.getElementById('expLocationPreview');
+    // The button always says "מיקום"; the place itself is a second line under it
     const name = (document.getElementById('expLocationName')?.value || '').trim();
-    if(prev) prev.textContent = name ? name : 'מיקום נשמר אוטומטית';
-    updateLocationButtonLabel('expense', name);
+    const text = document.getElementById('expLocationText');
+    text.textContent = name;
+    text.hidden = !name;
+    document.getElementById('btnEditExpLocation').title = name ? `מיקום: ${name}` : 'מיקום';
   }catch(_){ }
 }
 window.flymilySetExpenseLocation = (...args)=> setExpenseLocation(...args);
@@ -5260,7 +5261,7 @@ function updateJrLocationPreview(){
     const prev = document.getElementById('jrLocationPreview');
     const name = (document.getElementById('jrPlaceName')?.value || '').trim();
     if(prev) prev.textContent = name ? name : 'מיקום נשמר אוטומטית';
-    updateLocationButtonLabel('journal', name);
+    updateJrLocationButtonLabel(name);
   }catch(_){ }
 }
 async function setJournalLocation(lat, lng, name, opts){
@@ -10368,7 +10369,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
     if(!email || !pass){ setErr('אנא מלא אימייל וסיסמה'); return; }
     setErr('מתחבר...');
     try{
-      await import('./firebase.js?v=trip-20261221-1').then(async (m) => {
+      await import('./firebase.js?v=trip-20261222-place-1').then(async (m) => {
         const FBNS = window.FB || m.FB;
         const auth = window.auth || m.auth;
         if (!FBNS || !auth) throw new Error('Firebase Auth לא אותחל');
