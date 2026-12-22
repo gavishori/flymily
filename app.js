@@ -1238,7 +1238,7 @@ async function loadJournalOnly(){
   renderJournal(state.current, state.journalSort);
 }
 
-import { auth, db, FB, hardSignOut } from './firebase.js?v=speed-20261219-2';
+import { auth, db, FB, hardSignOut } from './firebase.js?v=addr-20261221-1';
 try { window.hardSignOut = hardSignOut; } catch(_) {}
 
 // Safe Leaflet map init (prevents double-init)
@@ -4363,6 +4363,7 @@ function openExpenseModal(e){try{ window._rebindTextColorDots(); }catch(_){}
 $('#expLocationName').value = e?.locationName || '';
   updateLocLabelState('exp'); // <--- שורה חדשה שנוספה
 	  try{ updateExpLocationPreview(); }catch(_){ }
+  $('#expenseModal').dataset.locSource = e ? ((e.locationName || e.lat != null) ? 'saved' : '') : 'auto';
   try{
     const isNew = !e;
     if(isNew){
@@ -4374,11 +4375,11 @@ $('#expLocationName').value = e?.locationName || '';
         try{ updateExpLocationPreview(); }catch(_){ }
       }
       const session = $('#expenseModal').dataset.session;
-      const stillOpen = ()=> $('#expenseModal').open && $('#expenseModal').dataset.session === session;
+      const stillOpen = ()=> $('#expenseModal').open && $('#expenseModal').dataset.session === session && $('#expenseModal').dataset.locSource === 'auto';
       getCurrentLocationOnce().then(({lat, lng})=>{
         if(!stillOpen()) return;
-        try{ setExpenseLocation(lat, lng, (document.getElementById('expLocationName')?.value||''), {persist:false}); }catch(_){ }
-        reverseGeocode(lat, lng).then(name=>{ if(stillOpen()) try{ setExpenseLocation(lat, lng, name, {persist:true}); }catch(_){} });
+        try{ setExpenseLocation(lat, lng, (document.getElementById('expLocationName')?.value||''), {persist:false, source:'auto'}); }catch(_){ }
+        reverseGeocode(lat, lng).then(name=>{ if(stillOpen()) try{ setExpenseLocation(lat, lng, name, {persist:true, source:'auto'}); }catch(_){} });
       }).catch(()=>{});
     }
   }catch(_){ }
@@ -5240,11 +5241,15 @@ function updateExpLocationPreview(){
     updateLocationButtonLabel('expense', name);
   }catch(_){ }
 }
+window.flymilySetExpenseLocation = (...args)=> setExpenseLocation(...args);
 async function setExpenseLocation(lat, lng, name, opts){
   try{
     if(lat!=null) document.getElementById('expLat').value = String(lat);
     if(lng!=null) document.getElementById('expLng').value = String(lng);
     if(typeof name === 'string') document.getElementById('expLocationName').value = name;
+    // Who chose the place: 'auto' (the device, on a new expense) gives way to a receipt's address; a choice
+    // made in the dialog doesn't
+    document.getElementById('expenseModal').dataset.locSource = opts?.source || 'manual';
     updateExpLocationPreview();
     if(!opts || opts.persist !== false){ saveLastLocation(lat, lng, name); }
   }catch(_){ }
@@ -6084,6 +6089,7 @@ $('#selectMapCancel').addEventListener('click', () => {
       try{
         const v = (inEdit?.value||'').trim();
         document.getElementById('expLocationName').value = v;
+        document.getElementById('expenseModal').dataset.locSource = 'manual';
         // if user typed manually, keep lat/lng as-is (or clear if empty)
         if(!v){ /* allow empty */ }
         updateExpLocationPreview();
@@ -10362,7 +10368,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
     if(!email || !pass){ setErr('אנא מלא אימייל וסיסמה'); return; }
     setErr('מתחבר...');
     try{
-      await import('./firebase.js?v=speed-20261219-2').then(async (m) => {
+      await import('./firebase.js?v=addr-20261221-1').then(async (m) => {
         const FBNS = window.FB || m.FB;
         const auth = window.auth || m.auth;
         if (!FBNS || !auth) throw new Error('Firebase Auth לא אותחל');

@@ -1,5 +1,5 @@
 // Reads a photographed receipt into text: POST /receipt { image: "data:image/jpeg;base64,...", again?: true }
-//   -> { store, date, time, currency, items: [{ name, qty, price }], extras: [{ name, price }], total, balanced }
+//   -> { store, address, date, time, currency, items: [{ name, qty, price }], extras: [{ name, price }], total, balanced }
 // The picture goes to Cloudflare's own AI models (the AI binding) and is never stored.
 // Signed-in FLYMILY users only. The free plan stops at 10,000 AI units a day instead of charging;
 // a receipt takes about 50 to 100.
@@ -17,6 +17,7 @@ const MAX_BODY = 3_000_000;
 
 const PROMPT = `You read shop and restaurant receipts. Copy only what is printed; never invent or guess a line. Answer in plain lines only, no other text:
 store: name
+address: the shop's street address and city, as printed
 date: exactly as printed, digits and separators in the same order
 time: HH:MM, 24-hour clock
 currency: ISO code, only when a currency sign, code or the shop's address makes it clear
@@ -85,7 +86,7 @@ export function parseAnswer(content) {
       }
       continue;
     }
-    const field = /^(store|date|time|currency|total):\s*(.*)$/i.exec(line);
+    const field = /^(store|address|date|time|currency|total):\s*(.*)$/i.exec(line);
     if (field) answer[field[1].toLowerCase()] = known(field[2]);
   }
   if (!answer.items.length && !answer.total && !/^\W*none\W*$/i.test(String(content ?? ""))) throw new Error("unreadable answer");
@@ -122,7 +123,7 @@ export function cleanReceipt(r) {
     }
   }
   return {
-    store: text(r.store, 80), date: text(r.date, 20), time: /^([01]?\d|2[0-3]):[0-5]\d/.exec(text(r.time, 8))?.[0].padStart(5, "0") || "",
+    store: text(r.store, 80), address: text(r.address, 160), date: text(r.date, 20), time: /^([01]?\d|2[0-3]):[0-5]\d/.exec(text(r.time, 8))?.[0].padStart(5, "0") || "",
     currency: /^[A-Z]{3}$/.test(r.currency) ? r.currency : /[א-ת]{2}/.test(items.map((i) => i.name).join(" ")) ? "ILS" : "",
     items, extras: extras.map((e) => ({ ...e, name: e.name || "תוספת" })), total, balanced,
   };

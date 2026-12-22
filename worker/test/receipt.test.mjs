@@ -4,13 +4,13 @@ import assert from "node:assert/strict";
 import { cleanReceipt, parseAnswer, readReceipt, receiptRoute } from "../src/receipt.js";
 import { receiptDay, receiptHtml } from "../../receipt-text.js";
 
-const good = { store: "SAFEWAY", date: "06/02/27", time: "18:42", currency: "USD", items: [{ name: "MILK", qty: 1, price: 4.99 }, { name: "YOGURT", qty: 4, price: 7.16 }], extras: [{ name: "SAVINGS", price: -3 }, { name: "TAX", price: 1 }], total: 10.15 };
+const good = { store: "SAFEWAY", address: "1505 Bellevue Way NE, Bellevue WA", date: "06/02/27", time: "18:42", currency: "USD", items: [{ name: "MILK", qty: 1, price: 4.99 }, { name: "YOGURT", qty: 4, price: 7.16 }], extras: [{ name: "SAVINGS", price: -3 }, { name: "TAX", price: 1 }], total: 10.15 };
 const wrong = { ...good, total: 99 };
 const env = (...answers) => {
   const asked = [];
   return { asked, AI: { run: async (model) => { asked.push(model); const a = answers.shift(); if (a instanceof Error) throw a; return { response: lines(a) }; } } };
 };
-const lines = (r) => [`store: ${r.store}`, `date: ${r.date}`, `time: ${r.time}`, `currency: ${r.currency}`, ...r.items.map((i) => `+${i.name}|${i.qty}|${i.price}`), ...r.extras.map((e) => `*${e.name}|${e.price}`), `total: ${r.total}`].join("\n");
+const lines = (r) => [`store: ${r.store}`, `address: ${r.address}`, `date: ${r.date}`, `time: ${r.time}`, `currency: ${r.currency}`, ...r.items.map((i) => `+${i.name}|${i.qty}|${i.price}`), ...r.extras.map((e) => `*${e.name}|${e.price}`), `total: ${r.total}`].join("\n");
 
 test("an answer in lines is read", () => {
   assert.deepEqual(cleanReceipt(parseAnswer(lines(good))), { ...cleanReceipt(good) });

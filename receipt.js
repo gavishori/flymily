@@ -47,6 +47,33 @@ async function ask(image, again = false) {
   return answer;
 }
 
+// The shop's address becomes the expense's place, ahead of the device's location. A place chosen by hand
+// or saved with the expense stays.
+const placeFree = () => ['auto', 'receipt', ''].includes($('expenseModal').dataset.locSource) || !$('expLocationName').value.trim();
+
+async function findAddress(address) {
+  const parts = address.split(',').map((p) => p.trim()).filter(Boolean);
+  for (const q of [parts.join(', '), parts.slice(1).join(', ')].filter(Boolean)) {
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(7000) });
+      const [hit] = await r.json();
+      if (hit) return { lat: Number(hit.lat), lng: Number(hit.lon) };
+    } catch { /* try the shorter form */ }
+  }
+  return null;
+}
+
+async function placeFromReceipt(r, mine) {
+  if (!r.address || !placeFree()) return;
+  const name = r.store && !r.address.includes(r.store) ? `${r.store}, ${r.address}` : r.address;
+  // The name at once; until the address is found on the map the device's point stays
+  window.flymilySetExpenseLocation(null, null, name, { persist: false, source: 'receipt' });
+  const spot = await findAddress(r.address);
+  if (spot && mine === scan && $('expenseModal').dataset.locSource === 'receipt') {
+    window.flymilySetExpenseLocation(spot.lat, spot.lng, name, { persist: false, source: 'receipt' });
+  }
+}
+
 const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 // Fills what is still empty. An amount typed by hand or from Chase is never replaced.
@@ -104,7 +131,10 @@ async function readAgain(image, first, mine) {
   const second = await ask(image, true).catch((e) => { console.warn('second receipt reading failed', e); return null; });
   if (mine !== scan) return;
   const untouched = listShown() === shown;
-  if (second?.balanced && untouched) fill(second);
+  if (second?.balanced && untouched) {
+    fill(second);
+    if (!first.address) placeFromReceipt(second, mine).catch(() => {});
+  }
   else if (untouched) fill(first);
   else say(HINT);
 }
@@ -123,6 +153,7 @@ async function onPicture(ev) {
     if (mine !== scan) return;
     const again = !receipt.balanced && receipt.items.length > 0;
     fill(receipt, again);
+    placeFromReceipt(receipt, mine).catch((e) => console.warn('receipt address failed', e));
     button.disabled = false;
     if (again) await readAgain(image, receipt, mine);
   } catch (e) {
