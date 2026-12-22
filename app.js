@@ -1238,7 +1238,7 @@ async function loadJournalOnly(){
   renderJournal(state.current, state.journalSort);
 }
 
-import { auth, db, FB, hardSignOut } from './firebase.js?v=addr-20261221-1';
+import { auth, db, FB, hardSignOut } from './firebase.js?v=addr-20261221-2';
 try { window.hardSignOut = hardSignOut; } catch(_) {}
 
 // Safe Leaflet map init (prevents double-init)
@@ -10368,7 +10368,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
     if(!email || !pass){ setErr('אנא מלא אימייל וסיסמה'); return; }
     setErr('מתחבר...');
     try{
-      await import('./firebase.js?v=addr-20261221-1').then(async (m) => {
+      await import('./firebase.js?v=addr-20261221-2').then(async (m) => {
         const FBNS = window.FB || m.FB;
         const auth = window.auth || m.auth;
         if (!FBNS || !auth) throw new Error('Firebase Auth לא אותחל');

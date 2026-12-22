@@ -11,6 +11,7 @@ export function receiptHtml(r) {
   const line = (name, price, qty = 1) => `<div><bdi>${esc(name)}</bdi>${qty !== 1 ? ` ×${qty}` : ''} – <bdi>${money(price)}</bdi></div>`;
   return `<div class="rcpt">${[
     `<div><b>${RECEIPT_HEADING}${r.store ? `: <bdi>${esc(r.store)}</bdi>` : ''}</b></div>`,
+    ...(r.address ? [`<div>כתובת: <bdi>${esc(r.address)}</bdi></div>`] : []),
     ...r.items.map((i) => line(i.name, i.price, i.qty)),
     ...r.extras.map((e) => line(e.name, e.price)),
     ...(r.total != null ? [`<div><b>סה״כ – <bdi>${money(r.total)}</bdi></b></div>`] : []),

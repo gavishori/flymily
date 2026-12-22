@@ -31,11 +31,23 @@ async function save(request, response) {
 async function page(event) {
   const key = new URL('./index.html', SCOPE).href;
   const fresh = fetch(event.request);
-  event.waitUntil(fresh.then((response) => save(key, response.clone())).catch(() => {}));
   const saved = await caches.match(key);
+  let servedSaved = false;
+  const before = saved?.clone();
+  // When the saved copy was shown and a newer one arrives, the open page is told, so a release isn't missed
+  event.waitUntil(fresh.then(async (response) => {
+    const text = await response.clone().text();
+    await save(key, response.clone());
+    if (!servedSaved || !before || (await before.text()) === text) return;
+    const client = await self.clients.get(event.resultingClientId);
+    client?.postMessage('flymily-updated');
+  }).catch(() => {}));
   if (!saved) return fresh;
   const late = new Promise((resolve) => setTimeout(resolve, PAGE_WAIT_MS));
-  return (await Promise.race([fresh.catch(() => null), late])) || saved;
+  const first = await Promise.race([fresh.catch(() => null), late]);
+  if (first) return first;
+  servedSaved = true;
+  return saved;
 }
 
 async function file(event, refresh) {

@@ -2,7 +2,7 @@
 // person plus the Gmail script that sends Chase alerts), and copying new feed items into the trip's expenses
 // each time the trip opens. The feed itself lives in the flymily-flights Worker (worker/src/feeds.js).
 
-import { RECEIPT_HEADING } from './receipt-text.js?v=receipt-20261219-1';
+import { RECEIPT_HEADING } from './receipt-text.js?v=addr-20261221-2';
 
 const API = 'https://flymily-flights.gavishori.workers.dev';
 const SCRIPT_URL = './tools/chase-to-flymily.gs';

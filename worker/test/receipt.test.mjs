@@ -74,5 +74,7 @@ test("the date is taken only when the trip's dates leave one reading", () => {
 test("the text is one line per item, escaped", () => {
   const html = receiptHtml(cleanReceipt({ ...good, store: "A<b>" }));
   assert.match(html, /A&lt;b&gt;/);
-  assert.equal(html.replace(/<[^>]+>/g, "").split("\n")[2], "YOGURT ×4 – 7.16");
+  const text = html.replace(/<[^>]+>/g, "").split("\n");
+  assert.equal(text[1], "כתובת: 1505 Bellevue Way NE, Bellevue WA");
+  assert.equal(text[3], "YOGURT ×4 – 7.16");
 });

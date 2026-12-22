@@ -1,7 +1,7 @@
 // "סריקת קבלה" in the expense dialog: a photo goes to the Worker, comes back as text, and fills the form.
 // Only the text is saved with the expense. The picture is read once and dropped.
 
-import { receiptDay, receiptHtml } from './receipt-text.js?v=receipt-20261219-1';
+import { receiptDay, receiptHtml } from './receipt-text.js?v=addr-20261221-2';
 
 const API = 'https://flymily-flights.gavishori.workers.dev/receipt';
 const $ = (id) => document.getElementById(id);
@@ -47,9 +47,9 @@ async function ask(image, again = false) {
   return answer;
 }
 
-// The shop's address becomes the expense's place, ahead of the device's location. A place chosen by hand
-// or saved with the expense stays.
-const placeFree = () => ['auto', 'receipt', ''].includes($('expenseModal').dataset.locSource) || !$('expLocationName').value.trim();
+// The shop's address becomes the expense's place, ahead of the device's location and of a place saved with
+// the expense (usually where the phone was when it was saved). Only a place chosen by hand in this dialog stays.
+const placeFree = () => $('expenseModal').dataset.locSource !== 'manual' || !$('expLocationName').value.trim();
 
 async function findAddress(address) {
   const parts = address.split(',').map((p) => p.trim()).filter(Boolean);
@@ -64,7 +64,7 @@ async function findAddress(address) {
 }
 
 async function placeFromReceipt(r, mine) {
-  if (!r.address || !placeFree()) return;
+  if (!r.address || !placeFree()) return false;
   const name = r.store && !r.address.includes(r.store) ? `${r.store}, ${r.address}` : r.address;
   // The name at once; until the address is found on the map the device's point stays
   window.flymilySetExpenseLocation(null, null, name, { persist: false, source: 'receipt' });
@@ -72,6 +72,7 @@ async function placeFromReceipt(r, mine) {
   if (spot && mine === scan && $('expenseModal').dataset.locSource === 'receipt') {
     window.flymilySetExpenseLocation(spot.lat, spot.lng, name, { persist: false, source: 'receipt' });
   }
+  return true;
 }
 
 const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -153,7 +154,9 @@ async function onPicture(ev) {
     if (mine !== scan) return;
     const again = !receipt.balanced && receipt.items.length > 0;
     fill(receipt, again);
-    placeFromReceipt(receipt, mine).catch((e) => console.warn('receipt address failed', e));
+    placeFromReceipt(receipt, mine).then((placed) => {
+      if (placed && mine === scan && !again) say(`${$('rcptStatus').textContent} המיקום נלקח מהכתובת שבקבלה.`, $('rcptStatus').dataset.kind);
+    }, (e) => console.warn('receipt address failed', e));
     button.disabled = false;
     if (again) await readAgain(image, receipt, mine);
   } catch (e) {
