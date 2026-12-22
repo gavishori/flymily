@@ -351,6 +351,7 @@ function applyAuthShellState(user){
 
 window.__applyAuthShellState = applyAuthShellState;
 window.__reloadTrip = () => loadTrip();
+window.flymilyShowTrip = (t) => showEditedTrip(t); // place.js, after it adds places to imported charges
 function openAuthEntryPoint(){
   const mobileOverlay = document.getElementById('mobileAuthOverlay');
   const authModal = document.getElementById('authModal');
@@ -4486,6 +4487,8 @@ async function saveExpense(){
     locationName: _locName,
     lat: _latVal,
     lng: _lngVal,
+    // A place corrected in the dialog is no longer a guess
+    ...(currentExpense.placeGuess && (_latVal !== currentExpense.lat || _lngVal !== currentExpense.lng) && { placeGuess: false }),
     createdAt: (t.expenses[id] && t.expenses[id].createdAt) ? t.expenses[id].createdAt : new Date().toISOString(),
     dateIso: _exp_dateIso,
     date: __exp_dateStr,
@@ -5252,6 +5255,10 @@ async function setExpenseLocation(lat, lng, name, opts){
     document.getElementById('expenseModal').dataset.locSource = opts?.source || 'manual';
     updateExpLocationPreview();
     if(!opts || opts.persist !== false){ saveLastLocation(lat, lng, name); }
+    const source = opts?.source || 'manual';
+    if(source === 'receipt' || !opts || opts.persist !== false){
+      document.dispatchEvent(new CustomEvent('flymily:expense-place', { detail: { lat, lng, source } }));
+    }
   }catch(_){ }
 }
 

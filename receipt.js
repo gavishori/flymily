@@ -2,6 +2,7 @@
 // Only the text is saved with the expense. The picture is read once and dropped.
 
 import { receiptDay, receiptHtml } from './receipt-text.js?v=trip-20261221-1';
+import { findAddress } from './place.js?v=trip-20261222-1';
 
 const API = 'https://flymily-flights.gavishori.workers.dev/receipt';
 const $ = (id) => document.getElementById(id);
@@ -51,24 +52,12 @@ async function ask(image, again = false) {
 // the expense (usually where the phone was when it was saved). Only a place chosen by hand in this dialog stays.
 const placeFree = () => $('expenseModal').dataset.locSource !== 'manual' || !$('expLocationName').value.trim();
 
-async function findAddress(address) {
-  const parts = address.split(',').map((p) => p.trim()).filter(Boolean);
-  for (const q of [parts.join(', '), parts.slice(1).join(', ')].filter(Boolean)) {
-    try {
-      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(7000) });
-      const [hit] = await r.json();
-      if (hit) return { lat: Number(hit.lat), lng: Number(hit.lon) };
-    } catch { /* try the shorter form */ }
-  }
-  return null;
-}
-
 async function placeFromReceipt(r, mine) {
   if (!r.address || !placeFree()) return false;
   const name = r.store && !r.address.includes(r.store) ? `${r.store}, ${r.address}` : r.address;
   // The name at once; until the address is found on the map the device's point stays
   window.flymilySetExpenseLocation(null, null, name, { persist: false, source: 'receipt' });
-  const spot = await findAddress(r.address);
+  const spot = await findAddress(r.address, window.state?.current?.expenses?.[$('expenseModal').dataset.id]?.dateIso);
   if (spot && mine === scan && $('expenseModal').dataset.locSource === 'receipt') {
     window.flymilySetExpenseLocation(spot.lat, spot.lng, name, { persist: false, source: 'receipt' });
   }

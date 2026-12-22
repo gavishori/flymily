@@ -3,6 +3,8 @@
 // each time the trip opens. The feed itself lives in the flymily-flights Worker (worker/src/feeds.js).
 
 import { RECEIPT_HEADING } from './receipt-text.js?v=trip-20261221-1';
+import { placeCharges } from './place.js?v=trip-20261222-1';
+import { withoutPlace } from './place-text.js?v=trip-20261222-1';
 
 const API = 'https://flymily-flights.gavishori.workers.dev';
 const SCRIPT_URL = './tools/chase-to-flymily.gs';
@@ -141,8 +143,8 @@ const AUTO_NOTES = ['מצ׳ייס, אוטומטית', 'מזומן, מדף השי
 
 // What the shared page should show for an item copied into the trip, given the trip's own expense now
 function ownerVersion(expense) {
-  // A scanned receipt's item list stays in the trip
-  const note = String(expense.desc || '').split(RECEIPT_HEADING)[0].trim();
+  // A scanned receipt's item list and the shop's address and details stay in the trip
+  const note = withoutPlace(String(expense.desc || '').split(RECEIPT_HEADING)[0]);
   return {
     amount: Math.round((Number(expense.amount) || 0) * 100) / 100,
     currency: expense.currency,
@@ -285,7 +287,9 @@ document.addEventListener('flymily:trip-loaded', ({ detail }) => {
   if (linked?.tripId !== detail.id) linked = null;
   $('feedStatus') && ($('feedStatus').textContent = '');
   renderCard();
-  importFeed(detail.id).catch((e) => console.warn('feed import failed', e));
+  importFeed(detail.id).catch((e) => console.warn('feed import failed', e))
+    .then(() => { if (!window.state?.shared?.readOnly && window.auth?.currentUser) return placeCharges(detail.id); })
+    .catch((e) => console.warn('charge places failed', e));
 });
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { insertCard(); renderCard(); });
