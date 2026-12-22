@@ -1,7 +1,7 @@
 // "סריקת קבלה" in the expense dialog: a photo goes to the Worker, comes back as text, and fills the form.
 // Only the text is saved with the expense. The picture is read once and dropped.
 
-import { receiptDay, receiptHtml } from './receipt-text.js?v=trip-20261221-1';
+import { receiptDay, receiptHtml } from './receipt-text.js?v=trip-20261222-place-1';
 
 const API = 'https://flymily-flights.gavishori.workers.dev/receipt';
 const $ = (id) => document.getElementById(id);
