@@ -2454,6 +2454,9 @@ function expenseSortKey(e){ const candidates = [e.dateIso, e.createdAt, e.date, 
   return 0; // fallback
 }
 
+// The trip story ("סיפור המסע: ...") closes the trip, so it is always the last row, whichever way the list is sorted
+function isTripStory(j){ return /^\s*סיפור המסע(\s*:|\s*$)/.test(String(j?.title || '')); }
+
 function getRowTimeString(item){
   try{
     if(item && typeof item.time === 'string' && /^\d{1,2}:\d{2}/.test(item.time.trim())){
@@ -3756,7 +3759,8 @@ function renderJournal(t, order){
   const selectionOn = !!state.journalSelectionMode;
   const mapNumbers = buildTripMapNumberLookup(t);
   let arr = Object.entries(t?.journal || {}).map(([id,j])=>({id, ...j}))
-    .sort((a,b)=> ((state.journalSort||'desc') === 'asc' ? 1 : -1) * (expenseSortKey(a) - expenseSortKey(b)));
+    .sort((a,b)=> (isTripStory(a) - isTripStory(b))
+      || ((state.journalSort||'desc') === 'asc' ? 1 : -1) * (expenseSortKey(a) - expenseSortKey(b)));
 
   arr.forEach(j=>{
     const d = dayjs(j.dateIso || j.createdAt);
@@ -3928,7 +3932,8 @@ function renderAllTimeline(t, order){
   else if (mode === 'journal') items = journal;
   else items = expenses.concat(journal);
 
-  items.sort((a, b) => dir * ((a.sortKey || 0) - (b.sortKey || 0)));
+  const closes = (item) => item.kind === 'journal' && isTripStory(item.payload);
+  items.sort((a, b) => (closes(a) - closes(b)) || dir * ((a.sortKey || 0) - (b.sortKey || 0)));
 
   const frag = document.createDocumentFragment();
   for (const item of items) {
@@ -6918,7 +6923,7 @@ function buildBudgetRowsForWordReport(trip){
 
 function buildJournalRowsForWordReport(trip){
   const rows = Object.values(trip?.journal || {})
-    .sort(wordSortByDateAsc)
+    .sort((a, b)=> (isTripStory(a) - isTripStory(b)) || wordSortByDateAsc(a, b))
     .map(j => [
       fmtDate(j?.dateIso || j?.date || j?.createdAt),
       j?.time || '',
