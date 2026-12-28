@@ -1,12 +1,12 @@
 // "סריקת קבלה" in the expense dialog: a photo goes to the Worker, comes back as text, and fills the form.
 // Only the text is saved with the expense. The picture is read once and dropped.
 
-import { receiptDay, receiptHtml } from './receipt-text.js?v=trip-20261221-1';
+import { inHebrew, receiptDay, receiptHtml } from './receipt-text.js?v=trip-20261228-1';
 import { findAddress } from './place.js?v=trip-20261222-1';
 
 const API = 'https://flymily-flights.gavishori.workers.dev/receipt';
 const $ = (id) => document.getElementById(id);
-const ERRORS = {
+export const ERRORS = {
   'not-a-receipt': 'לא זיהיתי קבלה בתמונה. צלמו אותה ישר מלמעלה, באור טוב.',
   'daily-limit': 'נגמרו הסריקות החינמיות להיום. אפשר לנסות שוב מחר.',
   'sign-in': 'צריך להתחבר כדי לסרוק קבלה.',
@@ -24,7 +24,7 @@ function say(text, kind = '') {
 }
 
 // Wide enough to read small print, and light enough to send over a phone connection
-async function shrink(file) {
+export async function shrink(file) {
   let picture;
   try { picture = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { throw new Error('picture'); }
   const scale = Math.min(1, 1200 / picture.width, 2600 / picture.height);
@@ -36,12 +36,21 @@ async function shrink(file) {
   return canvas.toDataURL('image/jpeg', 0.8);
 }
 
-async function ask(image, again = false) {
+export const ask = (image, again = false) => post('', { image, again });
+
+// What was bought, in Hebrew. The receipt is complete without it, so a failure only leaves it out.
+export async function addHebrew(r) {
+  if (!r.items.some((i) => !/[א-ת]{2}/.test(i.name))) return r;
+  try { return inHebrew(r, await post('/hebrew', { store: r.store, items: r.items.map((i) => i.name) })); }
+  catch (e) { console.warn('receipt in Hebrew failed', e); return r; }
+}
+
+async function post(path, body) {
   const token = await window.auth?.currentUser?.getIdToken();
   if (!token) throw new Error('sign-in');
-  const r = await fetch(API, {
+  const r = await fetch(API + path, {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ image, again }), referrerPolicy: 'no-referrer',
+    body: JSON.stringify(body), referrerPolicy: 'no-referrer',
   });
   const answer = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(answer.error || String(r.status));
@@ -112,6 +121,16 @@ function fill(r, checking = false) {
   say([`נוספו ${count} לתיאור.`, ...notes].join(' '), checking ? 'busy' : notes.length ? 'check' : 'done');
 }
 
+// Added to the list when it arrives, unless the list was edited or the dialog closed meanwhile
+async function translate(r, mine) {
+  const shown = listShown();
+  const full = await addHebrew(r);
+  if (mine !== scan || full === r || listShown() !== shown) return;
+  const block = document.createElement('div');
+  block.innerHTML = receiptHtml(full);
+  $('expText').querySelector('.rcpt').replaceWith(block.firstChild);
+}
+
 const listShown = () => $('expText').querySelector('.rcpt')?.textContent;
 
 // The first answer is already in the form. A second reading replaces it only when it adds up and the list
@@ -124,8 +143,9 @@ async function readAgain(image, first, mine) {
   if (second?.balanced && untouched) {
     fill(second);
     if (!first.address) placeFromReceipt(second, mine).catch(() => {});
+    await translate(second, mine);
   }
-  else if (untouched) fill(first);
+  else if (untouched) { fill(first); await translate(first, mine); }
   else say(HINT);
 }
 
@@ -148,6 +168,7 @@ async function onPicture(ev) {
     }, (e) => console.warn('receipt address failed', e));
     button.disabled = false;
     if (again) await readAgain(image, receipt, mine);
+    else await translate(receipt, mine);
   } catch (e) {
     if (mine !== scan) return;
     if (!ERRORS[e.message]) console.error('receipt scan failed', e);

@@ -51,7 +51,7 @@ export default {
     const url = new URL(request.url);
 
     // The Gmail script runs on Google's servers with no Origin; it proves itself with the trip's key instead
-    if (url.pathname !== "/chase" && !ALLOWED_ORIGINS.includes(origin)) return reply({ error: "origin" }, 403, headers);
+    if (!/^\/chase(\/windows)?$/.test(url.pathname) && !ALLOWED_ORIGINS.includes(origin)) return reply({ error: "origin" }, 403, headers);
     try {
       const feed = (await feedsRoute(request, url, env)) || (await trackerRoute(request, url, env)) || (await receiptRoute(request, url, env));
       if (feed) return reply(feed[0], feed[1], headers);

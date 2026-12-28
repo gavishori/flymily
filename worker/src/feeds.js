@@ -5,7 +5,11 @@
 // GET  /trips/:id/feed      owner, signed in to FLYMILY   → { items, trip }
 // POST /trips/:id/sync      owner, signed in to FLYMILY   → { updated, removed }   the owner's edits and deletions,
 //                                                        and expenses added in the trip itself (ids trip_<expense id>)
-// POST /chase               Gmail script, X-Ingest-Key     → { added }
+// POST /inbox               signed in to FLYMILY           → { key }   the key of the one Gmail script that serves all
+//                                                        trips, and the trips it feeds ({ trips, complete, create })
+// GET  /chase/windows       Gmail script, X-Inbox-Key      → { windows: [{ from, until }] }   trips under way now
+// POST /chase               Gmail script, X-Inbox-Key      → { added }   each purchase goes to the trip of its day
+//                           older script, X-Ingest-Key     → { added }   one trip only, named in the body
 // GET  /shared/:token       anyone with the link           → { trip, items }
 // POST /shared/:token/cash  anyone with the link           → { item }
 
@@ -40,7 +44,9 @@ export async function feedsRoute(request, url, env) {
   const path = url.pathname;
   const method = request.method;
   let m;
-  if (path === "/chase" && method === "POST") return ingestChase(request, env);
+  if (path === "/chase" && method === "POST") return request.headers.get("X-Inbox-Key") ? ingestInbox(request, env) : ingestChase(request, env);
+  if (path === "/chase/windows" && method === "GET") return inboxWindows(request, env);
+  if (path === "/inbox" && method === "POST") return syncInbox(request, env);
   if ((m = path.match(/^\/trips\/([\w-]{1,64})\/link$/)) && method === "POST") return createLink(request, m[1], env);
   if ((m = path.match(/^\/trips\/([\w-]{1,64})\/feed$/)) && method === "GET") return ownerFeed(request, m[1], env);
   if ((m = path.match(/^\/trips\/([\w-]{1,64})\/sync$/)) && method === "POST") return syncFromOwner(request, m[1], env);
@@ -125,8 +131,12 @@ async function requireOwner(request, tripId) {
 }
 
 async function createLink(request, tripId, env) {
+  const meta = await saveTrip(request, tripId, await readJson(request), env);
+  return [{ shareToken: meta.shareToken, ingestKey: meta.ingestKey, start: meta.start, end: meta.end }, 200];
+}
+
+async function saveTrip(request, tripId, body, env) {
   const user = await requireOwner(request, tripId);
-  const body = await readJson(request);
   if (!isDay(body.start) || !isDay(body.end) || body.end < body.start) throw new HttpError(400, "dates");
   const existing = await env.FEEDS.get(`trip:${tripId}`, "json");
   const meta = {
@@ -140,7 +150,7 @@ async function createLink(request, tripId, env) {
   };
   await env.FEEDS.put(`trip:${tripId}`, JSON.stringify(meta));
   await env.FEEDS.put(`share:${meta.shareToken}`, tripId);
-  return [{ shareToken: meta.shareToken, ingestKey: meta.ingestKey, start: meta.start, end: meta.end }, 200];
+  return meta;
 }
 
 async function ownerFeed(request, tripId, env) {
@@ -205,24 +215,100 @@ async function ingestChase(request, env) {
   const tripId = text(body.tripId, 64);
   const meta = await tripMeta(env, tripId);
   if (!sameKey(request.headers.get("X-Ingest-Key"), meta.ingestKey)) throw new HttpError(401, "key");
-  const items = Array.isArray(body.items) ? body.items.slice(0, MAX_BATCH) : [];
-  // A purchase counts from the first day of the trip through the day after it ends, for time zones
-  const from = meta.start;
-  const until = new Date(Date.parse(meta.end) + 2 * 864e5).toISOString().slice(0, 10);
+  return [{ added: await addCharges(body.items, () => ({ id: tripId, start: meta.start, end: meta.end }), env) }, 200];
+}
+
+// A purchase counts from the first day of the trip through the day after it ends, for time zones
+const dayAfter = (day, days) => new Date(Date.parse(day) + days * 864e5).toISOString().slice(0, 10);
+const covers = (trip, day) => day >= trip.start && day < dayAfter(trip.end, 2);
+
+// Gas pumps send an alert for each authorization, a minute or two apart, for one purchase
+const SAME_FILL_MS = 15 * 60_000;
+
+async function addCharges(list, tripFor, env) {
   let added = 0;
-  for (const raw of items) {
-    const amount = Number(raw.amount);
-    const at = typeof raw.at === "string" ? new Date(raw.at) : null;
-    if (!/^[\w-]{1,40}$/.test(raw.id || "") || !(amount > 0 && amount < 100_000) || !at || isNaN(at)) continue;
-    const day = at.toISOString().slice(0, 10);
-    if (day < from || day >= until) continue;
+  const gasInTrip = new Map();
+  for (const raw of Array.isArray(list) ? list.slice(0, MAX_BATCH) : []) {
+    const amount = Number(raw?.amount);
+    const gas = raw?.gas === true;
+    const at = typeof raw?.at === "string" ? new Date(raw.at) : null;
+    // A gas station's alert has no amount. It is kept at 0 until the owner or a receipt fills it in.
+    if (!/^[\w-]{1,40}$/.test(raw?.id || "") || !((amount > 0 || (gas && amount === 0)) && amount < 100_000) || !at || isNaN(at)) continue;
+    const trip = tripFor(at);
+    if (!trip || !covers(trip, at.toISOString().slice(0, 10))) continue;
     const title = text(raw.merchant, 80);
-    await putItem(env, tripId, {
-      id: `chase_${raw.id}`, source: "chase", at: at.toISOString(), amount, currency: "USD", title, category: guessCategory(title),
-    });
+    const item = { id: `chase_${raw.id}`, source: "chase", at: at.toISOString(), amount, currency: "USD", title, category: gas ? "רכב" : guessCategory(title), ...(gas && { gas: true }) };
+    if (gas) {
+      if (!gasInTrip.has(trip.id)) gasInTrip.set(trip.id, (await listItems(env, trip.id)).filter(i => i.gas));
+      const earlier = gasInTrip.get(trip.id);
+      if (earlier.some(i => i.id !== item.id && i.title === title && Math.abs(new Date(i.at) - at) < SAME_FILL_MS)) continue;
+      earlier.push(item);
+    }
+    await putItem(env, trip.id, item);
     added++;
   }
-  return [{ added }, 200];
+  return added;
+}
+
+// ---------- One Gmail script for all of the owner's trips ----------
+// The app sends the list of trips each time it loads, so a new trip is fed without another installation.
+// inbox:<uid> → { key, since, trips: [{ id, start, end }] }, inboxkey:<key> → uid.
+// `since` is when the script's key was made: purchases before it reached their trips in the older way.
+
+const MAX_INBOX_TRIPS = 20;
+
+async function syncInbox(request, env) {
+  const user = await verifyFirebaseToken((request.headers.get("Authorization") || "").replace(/^Bearer /, ""));
+  const body = await readJson(request);
+  const saved = await env.FEEDS.get(`inbox:${user.sub}`, "json");
+  if (!saved && body.create !== true) return [{ key: null }, 200];
+  const inbox = saved || { key: randomHex(32), since: new Date().toISOString(), trips: [] };
+  const today = new Date().toISOString().slice(0, 10);
+  const wanted = (Array.isArray(body.trips) ? body.trips : [])
+    .filter(t => /^[\w-]{1,64}$/.test(t?.id || "") && isDay(t.start) && isDay(t.end) && t.end >= t.start && dayAfter(t.end, 2) > today)
+    .sort((a, b) => a.start.localeCompare(b.start)).slice(0, MAX_INBOX_TRIPS);
+  // A phone lists only some of the trips, so what it doesn't mention stays until that trip is over
+  const trips = body.complete === true ? [] : inbox.trips.filter(k => dayAfter(k.end, 2) > today && !wanted.some(t => t.id === k.id));
+  for (const t of wanted) {
+    const known = inbox.trips.some(k => k.id === t.id && k.start === t.start && k.end === t.end);
+    // Whoever may edit a trip sees it in the list too; only the owner's own trips are fed
+    if (!known) {
+      const { budgetUsd } = (await env.FEEDS.get(`trip:${t.id}`, "json")) || {};
+      try { await saveTrip(request, t.id, { name: t.name, start: t.start, end: t.end, budgetUsd }, env); } catch (e) { if (e instanceof HttpError) continue; throw e; }
+    }
+    trips.push({ id: t.id, start: t.start, end: t.end });
+  }
+  trips.sort((a, b) => a.start.localeCompare(b.start) || a.id.localeCompare(b.id));
+  if (!saved || JSON.stringify(trips) !== JSON.stringify(inbox.trips)) {
+    inbox.trips = trips;
+    await env.FEEDS.put(`inbox:${user.sub}`, JSON.stringify(inbox));
+    if (!saved) await env.FEEDS.put(`inboxkey:${inbox.key}`, user.sub);
+  }
+  return [{ key: inbox.key }, 200];
+}
+
+async function inboxOf(request, env) {
+  const key = request.headers.get("X-Inbox-Key") || "";
+  const uid = /^[a-f0-9]{64}$/.test(key) && await env.FEEDS.get(`inboxkey:${key}`);
+  const inbox = uid && await env.FEEDS.get(`inbox:${uid}`, "json");
+  if (!inbox) throw new HttpError(401, "key");
+  return inbox;
+}
+
+async function inboxWindows(request, env) {
+  const inbox = await inboxOf(request, env);
+  const now = new Date().toISOString();
+  return [{ windows: inbox.trips.filter(t => covers(t, now.slice(0, 10)))
+    .map(t => ({ from: `${t.start}T00:00:00.000Z` > inbox.since ? `${t.start}T00:00:00.000Z` : inbox.since, until: `${dayAfter(t.end, 2)}T00:00:00.000Z` })) }, 200];
+}
+
+async function ingestInbox(request, env) {
+  const inbox = await inboxOf(request, env);
+  const body = await readJson(request);
+  // Of trips that overlap, the one that began last. An expense can be moved to the other trip by editing it.
+  const byStart = [...inbox.trips].sort((a, b) => b.start.localeCompare(a.start));
+  const tripFor = (at) => (at.toISOString() < inbox.since ? null : byStart.find(t => covers(t, at.toISOString().slice(0, 10))));
+  return [{ added: await addCharges(body.items, tripFor, env) }, 200];
 }
 
 // ---------- The shared page ----------

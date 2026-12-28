@@ -5,10 +5,13 @@
 // a receipt takes about 50 to 100.
 //
 // The answer comes as plain lines, not JSON: writing it is most of the wait, and lines are half as long.
+// POST /receipt/hebrew { store, items: ["TALENTI ICE CREAM", ...] }
+//   -> { summary: "גלידה, יוגורט ופירות", items: ["גלידה", ...] }   what was bought, in Hebrew; "" where it can't be told
+//
 // An answer that doesn't add up is returned as it is; the app shows it and asks again (again: true), which
 // goes to another model.
 
-import { HttpError, verifyFirebaseToken } from "./feeds.js";
+import { HttpError, readJson, verifyFirebaseToken } from "./feeds.js";
 
 const READER = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const SECOND_READER = "@cf/google/gemma-4-26b-a4b-it";
@@ -30,7 +33,44 @@ Leave out subtotal, payment method, change, and any VAT printed as included (כ�
 total: the final amount paid, copied as printed, never calculated
 Leave out a line that isn't printed. If the picture is not a receipt answer only: none`;
 
+const HEBREW = `These are the lines of one shop receipt, usually shortened English. For each line write what the product is, in plain everyday Hebrew, 1 to 4 words.
+Rules: describe the kind of product (GREEK GODS YOGURT -> יוגורט יווני, LS BLACK/WHT STR -> חולצה ארוכה שחור-לבן, RCYCBLE BAG CHARGE -> שקית). Leave out brand names. Never guess: if a line gives only a color, size, brand or code (LEGEND GREY HEAT, GEN MERCH), write ? instead.
+Answer only in this form, every line in order:
+1|Hebrew
+2|Hebrew
+summary|one short Hebrew line, up to 12 words, naming what was bought altogether, main things first. No shop name, no prices.`;
+
+export async function hebrewRoute(request, env) {
+  if (request.method !== "POST") throw new HttpError(405, "method");
+  await verifyFirebaseToken((request.headers.get("Authorization") || "").replace(/^Bearer /, ""));
+  const { store, items } = await readJson(request);
+  const names = (Array.isArray(items) ? items : []).slice(0, 60).map((n) => String(n ?? "").replace(/\s+/g, " ").trim().slice(0, 80));
+  if (!names.length) throw new HttpError(400, "items");
+  return [await inHebrew(env, String(store ?? "").slice(0, 80), names), 200];
+}
+
+export async function inHebrew(env, store, names) {
+  const answer = await env.AI.run(SECOND_READER, {
+    messages: [{ role: "system", content: HEBREW }, { role: "user", content: `Shop: ${store || "unknown"}\n${names.map((n, i) => `${i + 1}|${n}`).join("\n")}` }],
+    max_tokens: 2500, temperature: 0, chat_template_kwargs: { enable_thinking: false },
+  }).catch((e) => { throw isDailyLimit(e) ? new HttpError(429, "daily-limit") : new HttpError(502, "reader"); });
+  return parseHebrew(answer?.choices?.[0]?.message?.content ?? answer?.response, names.length);
+}
+
+// Only lines that really are Hebrew are kept
+export function parseHebrew(content, count) {
+  const out = { summary: "", items: Array(count).fill("") };
+  for (const line of String(content ?? "").split("\n")) {
+    const m = /^\W*(\d+|summary)\W*\|\s*(.+?)\s*$/i.exec(line);
+    if (!m || !/[א-ת]{2}/.test(m[2])) continue;
+    if (/summary/i.test(m[1])) out.summary = m[2].slice(0, 140);
+    else if (m[1] >= 1 && m[1] <= count) out.items[m[1] - 1] = m[2].slice(0, 60);
+  }
+  return out;
+}
+
 export async function receiptRoute(request, url, env) {
+  if (url.pathname === "/receipt/hebrew") return hebrewRoute(request, env);
   if (url.pathname !== "/receipt") return null;
   if (request.method !== "POST") throw new HttpError(405, "method");
   await verifyFirebaseToken((request.headers.get("Authorization") || "").replace(/^Bearer /, ""));

@@ -2,7 +2,7 @@
 // person plus the Gmail script that sends Chase alerts), and copying new feed items into the trip's expenses
 // each time the trip opens. The feed itself lives in the flymily-flights Worker (worker/src/feeds.js).
 
-import { RECEIPT_HEADING } from './receipt-text.js?v=trip-20261221-1';
+import { RECEIPT_HEADING } from './receipt-text.js?v=trip-20261228-1';
 import { placeCharges } from './place.js?v=trip-20261222-1';
 import { withoutPlace } from './place-text.js?v=trip-20261222-1';
 
@@ -15,6 +15,9 @@ const pad = (n) => String(n).padStart(2, '0');
 const ratesByDay = new Map();
 let linked = null; // { tripId, shareToken, ingestKey } once the link exists for the open trip
 let reloadedFor = null;
+let inboxKey = null; // the key of the Gmail script, once one was made for this user
+let listed = { trips: [], complete: false }; // the user's trips, as the app last listed them
+let inboxSent = '';
 
 async function ownerFetch(path, options = {}) {
   const user = window.auth?.currentUser;
@@ -94,12 +97,33 @@ async function copy(text, okMessage) {
 }
 
 async function copyScript() {
-  const t = trip();
   const source = await (await fetch(SCRIPT_URL, { cache: 'no-store' })).text();
-  const filled = source.replace('__TRIP_ID__', linked.tripId).replace('__INGEST_KEY__', linked.ingestKey)
-    .replace('__FROM__', t.start).replace('__TO__', t.end);
-  await copy(filled, 'הסקריפט הועתק, עם הנסיעה והמפתח שלה בפנים. הדביקו אותו בקובץ Code.gs.');
+  if (!inboxKey) await syncInbox(true);
+  await copy(source.replace('__INBOX_KEY__', inboxKey), 'הסקריפט הועתק, עם המפתח שלכם בפנים. הדביקו אותו בקובץ Code.gs.');
 }
+
+// Tells the feed which trips there are, so the one Gmail script fills whichever is under way. Without `create`
+// nothing happens for someone who never installed it.
+async function syncInbox(create = false) {
+  if (!window.auth?.currentUser || window.state?.shared?.readOnly) return;
+  const since = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10);
+  const trips = listed.trips.filter((t) => t.id && t.start && t.end >= since)
+    .map((t) => ({ id: t.id, name: t.destination || '', start: t.start, end: t.end }));
+  const r = await ownerFetch('/inbox', { method: 'POST', body: JSON.stringify({ trips, complete: listed.complete, create }) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || r.status);
+  inboxKey = data.key;
+}
+
+function onTripsListed(detail) {
+  listed = detail;
+  const now = JSON.stringify([window.auth?.currentUser?.uid, detail.complete, detail.trips.map((t) => [t.id, t.destination, t.start, t.end])]);
+  if (now === inboxSent) return;
+  inboxSent = now;
+  syncInbox().catch((e) => { inboxSent = ''; console.warn('trip list sync failed', e); });
+}
+document.addEventListener('flymily:trips-listed', ({ detail }) => onTripsListed(detail));
+if (window.state?.listedTrips) onTripsListed(window.state.listedTrips);
 
 async function copyManifest() {
   await copy(await (await fetch(MANIFEST_URL, { cache: 'no-store' })).text(), 'appsscript.json הועתק.');
@@ -116,13 +140,16 @@ async function ratesFor(day) {
   return ratesByDay.get(day);
 }
 
+const GAS_NOTE = 'מצ׳ייס, אוטומטית. תחנת דלק: הסכום לא כתוב במייל של צ׳ייס';
+const AUTO_NOTES = ['מצ׳ייס, אוטומטית', GAS_NOTE, 'מזומן, מדף השיתוף'];
+
 async function toExpense(item) {
   const d = new Date(item.at);
   const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const rates = await ratesFor(d > new Date() ? 'latest' : day);
   return {
     title: item.title,
-    desc: item.source === 'chase' ? 'מצ׳ייס, אוטומטית' : 'מזומן, מדף השיתוף',
+    desc: item.gas ? GAS_NOTE : item.source === 'chase' ? 'מצ׳ייס, אוטומטית' : 'מזומן, מדף השיתוף',
     descHtml: '',
     category: item.category,
     amount: item.amount,
@@ -138,8 +165,6 @@ async function toExpense(item) {
     source: item.source,
   };
 }
-
-const AUTO_NOTES = ['מצ׳ייס, אוטומטית', 'מזומן, מדף השיתוף'];
 
 // What the shared page should show for an item copied into the trip, given the trip's own expense now
 function ownerVersion(expense) {
@@ -238,7 +263,7 @@ function insertCard() {
     <article class="share-card" id="card-feed">
       <header class="share-card-head">
         <h3>מעקב הוצאות מצ׳ייס</h3>
-        <p class="share-sub">עסקאות הכרטיס נכנסות לבד, ומי שמקבל את הקישור רואה רק את הנסיעה הזו. בנסיעות חופפות הן נכנסות לנסיעה שהסקריפט שלה מותקן, ואפשר להעביר הוצאה בעריכה ← "נסיעה"</p>
+        <p class="share-sub">עסקאות הכרטיס נכנסות לבד, ומי שמקבל את הקישור רואה רק את הנסיעה הזו. בנסיעות חופפות הן נכנסות לנסיעה שהתחילה אחרונה, ואפשר להעביר הוצאה בעריכה ← "נסיעה"</p>
         <span class="share-badge">Feed</span>
       </header>
       <p class="feed-trip" id="feedTrip"></p>
@@ -248,6 +273,7 @@ function insertCard() {
         <button id="feedCopyLink" class="btn" type="button">העתק קישור</button>
       </div>
       <div id="feedScriptRow" hidden>
+        <p class="share-sub">מתקינים פעם אחת, וזה עובד בכל נסיעה. הסקריפט קורא את המיילים של צ׳ייס, כולל התוכן, רק בזמן נסיעה פעילה.</p>
         <ol class="feed-steps">
           <li><span>פתחו את <a class="no-link-icon" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> בחשבון שמקבל את המיילים של צ׳ייס.</span></li>
           <li><span><button id="feedCopyScript" class="btn small" type="button">העתק סקריפט</button> והדביקו במקום כל התוכן של Code.gs.</span></li>

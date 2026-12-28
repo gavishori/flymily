@@ -245,6 +245,22 @@ html body dialog#expenseModal#expenseModal > .footer{ grid-row: 4 !important; }
   html body dialog#expenseModal .rcpt-row #rcptBtn{ flex: none; width: auto !important; min-height: 42px !important; height: 42px !important; }
 }
 
+/* ---------- Receipts from photos (receipts.js) ---------- */
+#receiptsDialog{ width: min(480px, calc(100vw - 32px)); max-height: 85vh; box-sizing: border-box; padding: 20px; border: 1px solid var(--border); border-radius: 18px; background: #fff; color: #1f2333; }
+#receiptsDialog::backdrop{ background: rgb(12 14 30 / .5); }
+#receiptsDialog h3{ margin: 0 0 6px; }
+#receiptsDialog p{ margin: 0 0 14px; font-size: 14px; line-height: 1.5; color: inherit; opacity: .8; }
+#receiptsDialog .btn{ width: 100%; min-height: 46px; }
+#receiptsDialog ul{ list-style: none; margin: 14px 0; padding: 0; display: grid; gap: 8px; }
+#receiptsDialog ul:empty{ margin: 0 0 10px; }
+#receiptsDialog li{ display: grid; gap: 2px; padding: 10px 12px; border-radius: 12px; background: rgb(110 118 160 / .12); font-size: 14px; line-height: 1.45; border-inline-start: 4px solid transparent; }
+#receiptsDialog li bdi{ font-weight: 700; }
+#receiptsDialog li[data-kind="done"]{ border-color: #2e9e6b; }
+#receiptsDialog li[data-kind="check"]{ border-color: #d99a1c; }
+#receiptsDialog li[data-kind="error"]{ border-color: #d1495b; }
+html[data-theme="dark"] #receiptsDialog #receiptsClose, html body[data-theme="dark"] #receiptsDialog #receiptsClose{ background: #262b4d !important; color: #eceef8 !important; border-color: #4a5080 !important; }
+html[data-theme="dark"] #receiptsDialog, body[data-theme="dark"] #receiptsDialog{ background: #1b1f3a; color: #eceef8; border-color: #363b5e; }
+
 /* ---------- Expense and journal dialogs in the dark theme on phones ----------
    The older phone sheets paint them white, which left light text on a white form. The repeated ids outrank their inline rules. */
 @media (max-width: 820px){

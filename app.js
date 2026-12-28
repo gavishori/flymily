@@ -950,6 +950,7 @@ function syncJournalSelectionUi(){
     } else if(currentSection === 'expenses'){
       title.textContent = 'פעולות הוצאות';
       add('+ הוסף הוצאה', ()=> triggerButton('btnAddExpense'), 'primary');
+      add('קבלות מתמונות', ()=> triggerButton('btnReceipts'));
       add('מיין', ()=> triggerButton('btnSortExpenses'));
       add('סנן', ()=> triggerButton('btnFilterExpenses'));
       add('צמצם / פרוס הכל', ()=> triggerButton('btnToggleExpenseDetails'));
@@ -2750,6 +2751,12 @@ function loadTripCache(uid, tripId){
   }
 }
 
+// For chase.js: which trips card charges may belong to. complete: the server's whole list, not a part of it
+function announceTrips(trips, complete){
+  state.listedTrips = { trips, complete };
+  document.dispatchEvent(new CustomEvent('flymily:trips-listed', { detail: state.listedTrips }));
+}
+
 function buildTripSummary(trip){
   const normalized = normalizeTripShape(trip || {});
   return {
@@ -2874,6 +2881,7 @@ function subscribeTripsFull(reason='fallback', opts={}){
     const snapshotTrips = snap.docs
       .map(d=> normalizeTripShape({ id:d.id, ...d.data() }))
       .sort((a,b)=> (b.start||'').localeCompare(a.start||''));
+    announceTrips(snapshotTrips, false);
     state.trips = lightLoad ? getMobileActiveTrips(snapshotTrips).slice(0, 1) : snapshotTrips;
     renderTripList();
     setTimeout(()=>{ try{ maybeShowTodayPromptFromTrips(state.trips); }catch(_){ } }, 0);
@@ -2933,6 +2941,7 @@ function subscribeTrips(){
     const snapshotTrips = snap.docs
       .map(d=> normalizeTripSummaryDoc(d))
       .sort((a,b)=> (b.start||'').localeCompare(a.start||''));
+    announceTrips(snapshotTrips, !snap.metadata.fromCache);
     state.trips = shouldUseLightTripLoading() ? getMobileActiveTrips(snapshotTrips).slice(0, 1) : snapshotTrips;
     renderTripList();
     setTimeout(()=>{ try{ maybeShowTodayPromptFromTrips(state.trips); }catch(_){ } }, 0);
