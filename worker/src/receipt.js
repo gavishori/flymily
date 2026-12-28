@@ -34,11 +34,11 @@ total: the final amount paid, copied as printed, never calculated
 Leave out a line that isn't printed. If the picture is not a receipt answer only: none`;
 
 const HEBREW = `These are the lines of one shop receipt, usually shortened English. For each line write what the product is, in plain everyday Hebrew, 1 to 4 words.
-Rules: describe the kind of product (GREEK GODS YOGURT -> יוגורט יווני, LS BLACK/WHT STR -> חולצה ארוכה שחור-לבן, RCYCBLE BAG CHARGE -> שקית). Leave out brand names. Never guess: if a line gives only a color, size, brand or code (LEGEND GREY HEAT, GEN MERCH), write ? instead.
+Rules: describe the kind of product (GREEK GODS YOGURT -> יוגורט יווני, LS BLACK/WHT STR -> חולצה ארוכה שחור-לבן, RCYCBLE BAG CHARGE -> שקית). Leave out brand names. Never guess: if a line gives only a color, size, brand or code (LEGEND GREY HEAT, DAISY, GEN MERCH), write ? instead.
 Answer only in this form, every line in order:
 1|Hebrew
 2|Hebrew
-summary|one short Hebrew line, up to 12 words, naming what was bought altogether, main things first. No shop name, no prices.`;
+summary|one short Hebrew line, up to 12 words, naming what was bought altogether, main things first. No shop name, no prices, no taxes.`;
 
 export async function hebrewRoute(request, env) {
   if (request.method !== "POST") throw new HttpError(405, "method");
@@ -66,6 +66,8 @@ export function parseHebrew(content, count) {
     if (/summary/i.test(m[1])) out.summary = m[2].slice(0, 140);
     else if (m[1] >= 1 && m[1] <= count) out.items[m[1] - 1] = m[2].slice(0, 60);
   }
+  // With no product recognized, a summary could only be a guess
+  if (!out.items.some(Boolean)) out.summary = "";
   return out;
 }
 

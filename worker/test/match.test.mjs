@@ -54,6 +54,7 @@ test("the owner's text and amount stay, and a looked-up address gives way", () =
 
 test("Hebrew answers are kept only when they are Hebrew, and a Hebrew receipt isn't repeated", () => {
   assert.deepEqual(parseHebrew("1|גלידה\n2|?\n3| Bag\n9|עוד\nsummary|גלידה ושקית", 3), { summary: "גלידה ושקית", items: ["גלידה", "", ""] });
+  assert.equal(parseHebrew("1|?\nsummary|לא ניתן לזהות", 1).summary, "");
   assert.ok(!receiptHtml(inHebrew({ items: [{ name: "חלב", qty: 1, price: 7 }], extras: [], total: 7 }, { summary: "", items: ["חלב"] })).includes("·"));
 });
 
