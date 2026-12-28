@@ -590,6 +590,11 @@ document.addEventListener('click', (ev)=>{
     drawer.querySelectorAll('.nav-drawer-item').forEach(item=>{
       item.addEventListener('click', (ev)=>{
         const nav = item.dataset.nav;
+        if(nav === 'receipts'){
+          closeNavDrawer();
+          document.getElementById('btnReceipts')?.click();
+          return;
+        }
         if(nav === 'breakdown'){
           // Not a section switch - open the category breakdown dialog directly
           // (same target the old per-section "פעולות" menu used). Stop this
