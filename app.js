@@ -2034,6 +2034,18 @@ function initMiniMap(t){
 }
 
 // Initialize big map (map tab) and reuse same data set when switching
+// Where the trip map opens: where the trip took place. Expenses made at home before leaving (visa, insurance)
+// stay on the map but don't stretch the view across the world, unless most of the trip is in Israel.
+const isAtHome = ([lat, lng]) => lat > 29.4 && lat < 33.4 && lng > 34.2 && lng < 35.9;
+function fitTripMap(map, all){
+  // An empty place is stored as 0,0, in the ocean
+  const real = all.filter(([lat, lng])=> lat || lng);
+  const pts = real.length ? real : all;
+  const away = pts.filter((p)=> !isAtHome(p));
+  invalidateMap(map);
+  map.fitBounds(L.latLngBounds(away.length * 2 >= pts.length ? away : pts).pad(0.2), { maxZoom: 15 });
+}
+
 function initBigMap() {
   const emailSpan = document.getElementById('currentUserEmail');
 
@@ -2060,7 +2072,7 @@ function initBigMap() {
       const mapNumbers = buildTripMapNumberLookup(state._lastTripObj);
       expEntries.forEach(([id,e])=>{
         const point = getExpenseMapPoint(e, id, state._lastTripObj);
-        pts.push([point.lat, point.lng]);
+        if(!point.synthetic) pts.push([point.lat, point.lng]);
         ((m=>{
           m.__itemType = 'expense';
           m.__itemId = id;
@@ -2093,8 +2105,7 @@ const jourEntries = _sortByCreated(Object.entries(state._lastTripObj.journal||{}
       });
 
       if(pts.length){
-        const b = L.latLngBounds(pts);
-        state.maps.big.fitBounds(b.pad(0.2));
+        fitTripMap(state.maps.big, pts);
       } else {
       if(emailSpan){ emailSpan.textContent=''; emailSpan.style.display='none'; }
       if(btnLogin) btnLogin.style.display='inline-block';
@@ -8397,7 +8408,7 @@ window.initBigMap = function(){
 
     Object.entries(t.expenses||{}).forEach(([id,e])=>{
       const point = getExpenseMapPoint(e, id, t);
-      pts.push([point.lat, point.lng]);
+      if(!point.synthetic) pts.push([point.lat, point.lng]);
       const marker = _numberedMarker(point.lat, point.lng, mapNumbers.expense.get(String(id)), 'expense');
       marker.__itemType = 'expense';
       marker.__itemId = id;
@@ -8429,7 +8440,7 @@ window.initBigMap = function(){
     __applyBigMapLayerVisibility();
 
     if(pts.length){
-      state.maps.big.fitBounds(L.latLngBounds(pts).pad(0.2));
+      fitTripMap(state.maps.big, pts);
     }else{
       state.maps.big.setView([32.0853,34.7818], 6);
     }
