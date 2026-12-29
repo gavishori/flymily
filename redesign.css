@@ -380,3 +380,8 @@ html body dialog#expenseModal > .body{ overflow-y: auto !important; overflow-x: 
   html body.mobile-ui :is(#tblExpenses#tblExpenses#tblExpenses, #tblJournal#tblJournal#tblJournal) > tr.exp-item[data-kind]:not(.exp-details){ column-gap: 5px !important; padding: 8px 5px !important; }
   html body.mobile-ui :is(#tblExpenses#tblExpenses#tblExpenses, #tblJournal#tblJournal#tblJournal) > tr.exp-item[data-kind]:not(.exp-details) > :is(td.title, td.location){ font-size: 14px !important; }
 }
+
+/* The trip map on a computer: it was 420px tall on any screen. It now takes all the height under the toolbar. */
+html body:not(.mobile-ui) #view-map#view-map.tabview:not([hidden]){ display: flex !important; flex-direction: column; }
+html body:not(.mobile-ui) #view-map > div:first-child{ flex: 1 0 auto; min-height: 320px; display: flex; flex-direction: column; }
+html body:not(.mobile-ui) #view-map #bigMap{ flex: 1 0 320px; height: auto !important; }
